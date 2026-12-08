@@ -40,6 +40,10 @@
     "ALQ111": {
       "9": 5
     },
+    "ALQ121": {
+      "77": 2,
+      "99": 3
+    },
     "PAD790Q": {
       "7777": 8,
       "9999": 37
@@ -58,8 +62,8 @@
     "mean_dbp": "Mean of BPXODI1/2/3 (skipna)",
     "mean_pulse": "Mean of BPXOPLS1/2/3 (skipna)",
     "smoking_status": "0=Never (SMQ020=2), 1=Former (SMQ020=1 & SMQ040=3), 2=Current (SMQ020=1 & SMQ040 in 1,2)",
-    "alcohol_frequency": "0=Never (ALQ111=2), 1=Former (ALQ111=1 & ALQ121=0), 2=Current (ALQ111=1 & ALQ121>0)",
-    "physical_activity_level": "1=High (vig>=3d/wk OR mod>=5d/wk), 2=Moderate (between), 3=Low (both=0)",
+    "alcohol_frequency": "0=Never (ALQ111=2), 1=Former/none in past 12 months (ALQ111=1 & ALQ121=0), 2=Current (ALQ111=1 & ALQ121 in 1..10). ALQ121 is a frequency CATEGORY (0-10); 77/99 -> NaN",
+    "physical_activity_level": "PAD790Q/PAD810Q converted to times/week using units PAD790U/PAD810U (D*7, W*1, M*12/52, Y/52; Q=0 -> 0; 7777/9999 -> NaN). 1=High (vigorous>=3/wk OR moderate>=5/wk), 2=Moderate (some activity, below High), 3=Low (both known 0), NaN otherwise",
     "asian_obesity_flag": "1 if BMXBMI >= 25 kg/m\u00b2 (Asian Indian cutoff, IDF/WHO Asia-Pacific). NaN if BMI missing.",
     "south_asian_waist_flag": "1 if waist >= 90 cm (Men) or >= 80 cm (Women) per ICMR/IDF South Asian criteria. NaN if waist missing."
   },
@@ -142,5 +146,95 @@
       "adults_matched": 6064
     },
     "merged_adult_rows": 7809
+  },
+  "observed_codes_after_recode": {
+    "RIAGENDR": [
+      "1.0",
+      "2.0"
+    ],
+    "DMDEDUC2": [
+      "1.0",
+      "2.0",
+      "3.0",
+      "4.0",
+      "5.0"
+    ],
+    "SMQ020": [
+      "1.0",
+      "2.0"
+    ],
+    "SMQ040": [
+      "1.0",
+      "2.0",
+      "3.0"
+    ],
+    "DIQ010": [
+      "1.0",
+      "2.0",
+      "3.0"
+    ],
+    "DIQ050": [
+      "1.0",
+      "2.0"
+    ],
+    "DIQ070": [
+      "1.0",
+      "2.0"
+    ],
+    "MCQ160B": [
+      "1.0",
+      "2.0"
+    ],
+    "MCQ160C": [
+      "1.0",
+      "2.0"
+    ],
+    "MCQ160D": [
+      "1.0",
+      "2.0"
+    ],
+    "MCQ160E": [
+      "1.0",
+      "2.0"
+    ],
+    "MCQ160F": [
+      "1.0",
+      "2.0"
+    ],
+    "BPQ020": [
+      "1.0",
+      "2.0"
+    ],
+    "ALQ111": [
+      "1.0",
+      "2.0"
+    ],
+    "ALQ121": [
+      "0.0",
+      "1.0",
+      "10.0",
+      "2.0",
+      "3.0",
+      "4.0",
+      "5.0",
+      "6.0",
+      "7.0",
+      "8.0",
+      "9.0"
+    ],
+    "PAD790U": [
+      "",
+      "D",
+      "M",
+      "W",
+      "Y"
+    ],
+    "PAD810U": [
+      "",
+      "D",
+      "M",
+      "W",
+      "Y"
+    ]
   }
 }

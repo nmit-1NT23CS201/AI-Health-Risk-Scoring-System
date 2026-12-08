@@ -35,7 +35,9 @@ import pandas as pd
 
 log = logging.getLogger(__name__)
 
-AUDIT_DIR = Path("backend/ml/data/interim/audit")
+from backend.ml.scripts.nhanes_loader import REPO_ROOT
+
+AUDIT_DIR = REPO_ROOT / "backend" / "ml" / "data" / "interim" / "audit"
 
 # ---------------------------------------------------------------------------
 # PLAUSIBLE RANGES (clinical reference / CDC codebook)

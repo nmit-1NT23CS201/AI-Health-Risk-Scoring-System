@@ -36,7 +36,7 @@ def save_submission(
     request: PredictRequestA | PredictRequestB,
     response: PredictResponse,
     frames: list[pd.DataFrame],
-    client_id: str = database.DEFAULT_CLIENT_ID,
+    client_id: str,
 ) -> int:
     """Store every disease row of one submission atomically. Raises on failure (caller degrades)."""
     inputs_json = json.dumps(request.inputs.model_dump(mode="json", exclude_none=True))
@@ -73,7 +73,10 @@ def _result(row: dict) -> HistoryResult:
 
 
 def list_history(client_id: str, limit: int, before_id: int | None) -> HistoryList:
-    groups = database.list_v2_history(client_id, limit=limit, before_id=before_id)
+    # Fetch one extra submission so "more available" is only reported when it is true.
+    groups = database.list_v2_history(client_id, limit=limit + 1, before_id=before_id)
+    has_more = len(groups) > limit
+    groups = groups[:limit]
     items = [
         HistorySubmission(
             submission_id=g["submission_id"], patient_name=g["rows"][0].get("patient_name"),
@@ -82,7 +85,7 @@ def list_history(client_id: str, limit: int, before_id: int | None) -> HistoryLi
         )
         for g in groups
     ]
-    nxt = groups[-1]["last_id"] if len(groups) == limit else None
+    nxt = groups[-1]["last_id"] if has_more else None
     return HistoryList(items=items, next_before_id=nxt)
 
 

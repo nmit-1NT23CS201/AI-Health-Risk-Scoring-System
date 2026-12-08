@@ -1,304 +1,519 @@
-"use client";
+import type { Metadata } from "next";
+import Link from "next/link";
+import {
+  Activity,
+  ArrowRight,
+  BarChart3,
+  Check,
+  ClipboardList,
+  Droplet,
+  FlaskConical,
+  Gauge,
+  HeartPulse,
+  Lock,
+  Scale,
+  ShieldAlert,
+  Sparkles,
+  Watch,
+} from "lucide-react";
+import ApiWarmup from "@/components/ApiWarmup";
+import HaleMark from "@/components/HaleMark";
+import "./landing.css";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AnimatePresence, motion } from "framer-motion";
-import { SPRING } from "@/lib/motion";
-import { AlertCircle, CheckCircle2, ClipboardList, Info, TriangleAlert } from "lucide-react";
-import Navbar, { type TabId } from "@/components/Navbar";
-import AssessmentForm, { type SampleProfile } from "@/components/AssessmentForm";
-import DiseaseResultCard, { DisclaimerNote } from "@/components/DiseaseResultCard";
-import ResultsSkeleton from "@/components/ResultsSkeleton";
-import HistoryView from "@/components/HistoryView";
-import ModelPerformanceView from "@/components/ModelPerformanceView";
-import { ApiError, getFeatures, predict } from "@/lib/api";
-import { buildInputs, type FormValues } from "@/lib/form";
-import type { FeatureMeta, Inputs, Mode, PredictResponse } from "@/lib/types";
-
-/* Quick-fill demo profiles (sample data only; option strings are the backend's allowed values). */
-const PROFILES: Record<Mode, SampleProfile[]> = {
-  A: [
-    {
-      id: "a-lower",
-      label: "Lower-risk profile",
-      values: {
-        age: "34", gender: "female", bmi: "22.4", waist_circumference: "74",
-        mean_sbp: "108", mean_dbp: "68", mean_pulse: "66",
-        smoking_status: "never", alcohol_frequency: "current", physical_activity_level: "high",
-        sedentary_minutes: "240", education_level: "5", poverty_income_ratio: "4.1",
-      },
-    },
-    {
-      id: "a-higher",
-      label: "Higher-risk profile",
-      values: {
-        age: "61", gender: "male", bmi: "33.1", waist_circumference: "113",
-        mean_sbp: "146", mean_dbp: "92", mean_pulse: "82",
-        smoking_status: "former", alcohol_frequency: "current", physical_activity_level: "low",
-        sedentary_minutes: "540", education_level: "3", poverty_income_ratio: "1.6",
-      },
-    },
-  ],
-  B: [
-    {
-      id: "b-lower",
-      label: "Lower-risk profile",
-      values: {
-        age: "38", gender: "female", bmi: "23.1", waist_circumference: "76",
-        mean_sbp: "110", mean_dbp: "70", mean_pulse: "68",
-        smoking_status: "never", alcohol_frequency: "current", physical_activity_level: "high",
-        sedentary_minutes: "260", education_level: "5", poverty_income_ratio: "3.9",
-        hba1c: "5.2", fasting_glucose: "88", total_cholesterol: "176", hdl_cholesterol: "63",
-        triglycerides: "84", ldl_cholesterol: "98", serum_creatinine: "0.7", blood_urea_nitrogen: "12",
-        serum_uric_acid: "4.2", alt_enzyme: "16", ast_enzyme: "18", hemoglobin: "13.4",
-        wbc_count: "6.1", platelet_count: "240", rdw: "12.9", serum_albumin: "4.4",
-      },
-    },
-    {
-      id: "b-higher",
-      label: "Higher-risk profile",
-      values: {
-        age: "63", gender: "male", bmi: "32.6", waist_circumference: "112",
-        mean_sbp: "144", mean_dbp: "90", mean_pulse: "80",
-        smoking_status: "former", alcohol_frequency: "current", physical_activity_level: "low",
-        sedentary_minutes: "520", education_level: "3", poverty_income_ratio: "1.8",
-        hba1c: "6.4", fasting_glucose: "122", total_cholesterol: "228", hdl_cholesterol: "38",
-        triglycerides: "212", ldl_cholesterol: "148", serum_creatinine: "1.1", blood_urea_nitrogen: "19",
-        serum_uric_acid: "7.0", alt_enzyme: "34", ast_enzyme: "29", hemoglobin: "14.6",
-        wbc_count: "7.8", platelet_count: "262", rdw: "13.9", serum_albumin: "4.0",
-      },
-    },
-  ],
+export const metadata: Metadata = {
+  title: { absolute: "Hale — See risk early. Stay hale." },
 };
 
-export default function Home() {
-  const [tab, setTab] = useState<TabId>("assessment");
-  const [mode, setMode] = useState<Mode>("A");
-  const [featuresByMode, setFeaturesByMode] = useState<Partial<Record<Mode, FeatureMeta[]>>>({});
-  const [featuresLoading, setFeaturesLoading] = useState(false);
-  const [featuresError, setFeaturesError] = useState<string | null>(null);
-  const [values, setValues] = useState<FormValues>({});
-  const [saveToHistory, setSaveToHistory] = useState(true);
-  const [patientName, setPatientName] = useState("");
+/**
+ * Held-out test-set ROC-AUC per condition (Mode A = no labs, Mode B = with labs).
+ * Source: GET /v2/model-metrics (backend/ml/evaluation/stage_1f/stage_1f_results.json).
+ * Update these if the models are retrained.
+ */
+const CONDITIONS = [
+  {
+    key: "cvd",
+    icon: HeartPulse,
+    name: "Cardiovascular disease",
+    what: "Probability of a history of heart failure, coronary heart disease, angina, heart attack or stroke.",
+    aucA: "0.82",
+    aucB: "0.83",
+  },
+  {
+    key: "diabetes",
+    icon: Droplet,
+    name: "Diabetes",
+    what: "Probability of diabetes by ADA criteria: HbA1c ≥ 6.5%, fasting glucose ≥ 126 mg/dL, or a diagnosis or treatment.",
+    aucA: "0.80",
+    aucB: "0.84",
+  },
+  {
+    key: "hypertension",
+    icon: Gauge,
+    name: "Hypertension",
+    what: "Probability of high blood pressure (≥ 140/90 mmHg or a diagnosis), estimated without using a blood-pressure reading.",
+    aucA: "0.77",
+    aucB: "0.79",
+  },
+];
 
-  const [submitting, setSubmitting] = useState(false);
-  const [serverErrors, setServerErrors] = useState<string[]>([]);
-  const [error, setError] = useState<{ message: string; details: string[] } | null>(null);
-  const [result, setResult] = useState<{ response: PredictResponse; submitted: Inputs } | null>(null);
-  const resultsRef = useRef<HTMLDivElement>(null);
+const STEPS = [
+  {
+    icon: ClipboardList,
+    title: "Enter what you know",
+    text: "Age, sex and BMI are required. Add blood pressure, lifestyle and, if available, routine blood tests. Anything left blank is handled for you.",
+  },
+  {
+    icon: Watch,
+    title: "Add a week of smartwatch data",
+    text: "Optional. Import a watch export and Hale fills resting pulse, activity level, sitting time and BMI for you to review.",
+  },
+  {
+    icon: BarChart3,
+    title: "See three clear estimates",
+    text: "Heart disease, diabetes and hypertension side by side, each against its own screening threshold, with the factors that drove it.",
+  },
+];
 
-  const loadFeatures = useCallback(async (m: Mode) => {
-    setFeaturesLoading(true);
-    setFeaturesError(null);
-    try {
-      const data = await getFeatures(m);
-      setFeaturesByMode((prev) => ({ ...prev, [m]: data.fields }));
-    } catch (e) {
-      setFeaturesError(e instanceof Error ? e.message : "Could not load the form.");
-    } finally {
-      setFeaturesLoading(false);
-    }
-  }, []);
+const FEATURES = [
+  {
+    icon: Sparkles,
+    title: "Explained, not just scored",
+    text: "Every estimate shows its key contributing factors (SHAP), so you can see what pushes risk up or down.",
+  },
+  {
+    icon: Scale,
+    title: "Calibrated with fixed thresholds",
+    text: "Probabilities are calibrated, and each condition has a screening threshold chosen in advance, not adjusted after the fact.",
+  },
+  {
+    icon: FlaskConical,
+    title: "Two modes",
+    text: "Basic uses 13 everyday measures. Extended + Labs adds 16 routine blood tests when you have them.",
+  },
+  {
+    icon: Watch,
+    title: "Smartwatch-ready",
+    text: "Import a CSV export today; the same format is designed for a direct sensor feed next.",
+  },
+  {
+    icon: Lock,
+    title: "Private by design",
+    text: "No account. Smartwatch files are analysed and discarded. History is saved only when you choose, for this browser only.",
+  },
+  {
+    icon: ShieldAlert,
+    title: "Honest about limits",
+    text: "Model performance is published in the app, along with what each estimate does and does not mean.",
+  },
+];
 
-  useEffect(() => {
-    if (!featuresByMode[mode]) void loadFeatures(mode);
-  }, [mode, featuresByMode, loadFeatures]);
+/** Illustrative preview values (not a real person). Thresholds are the Mode A screening thresholds. */
+const PREVIEW = [
+  { name: "Cardiovascular", pct: "6.4%", thr: "9.0%", fill: 0.43, pin: 0.6, positive: false },
+  { name: "Diabetes", pct: "24.1%", thr: "18.0%", fill: 0.67, pin: 0.5, positive: true },
+  { name: "Hypertension", pct: "38.2%", thr: "44.0%", fill: 0.54, pin: 0.62, positive: false },
+];
+const PREVIEW_FACTORS = [
+  { label: "Waist circumference", value: "104 cm", w: 0.92, up: true },
+  { label: "Age", value: "52 years", w: 0.74, up: true },
+  { label: "Physical activity", value: "Low", w: 0.46, up: true },
+  { label: "Resting pulse", value: "64 bpm", w: 0.3, up: false },
+];
 
-  const features = featuresByMode[mode] ?? null;
+/** Seven-day smartwatch illustration: steps (bars) and resting heart rate (dots). */
+const WEEK = [
+  { d: "Mon", steps: 0.42, hr: 0.55 },
+  { d: "Tue", steps: 0.61, hr: 0.5 },
+  { d: "Wed", steps: 0.35, hr: 0.6 },
+  { d: "Thu", steps: 0.78, hr: 0.42 },
+  { d: "Fri", steps: 0.52, hr: 0.48 },
+  { d: "Sat", steps: 0.9, hr: 0.38 },
+  { d: "Sun", steps: 0.66, hr: 0.44 },
+];
 
-  const { labels, units } = useMemo(() => {
-    const l: Record<string, string> = {};
-    const u: Record<string, string | null> = {};
-    for (const list of Object.values(featuresByMode)) {
-      for (const f of list ?? []) {
-        l[f.name] = f.label;
-        u[f.name] = f.unit;
-      }
-    }
-    return { labels: l, units: u };
-  }, [featuresByMode]);
-
-  async function handleSubmit(formValues: FormValues) {
-    if (!features) return;
-    const { inputs } = buildInputs(features, formValues);
-    setSubmitting(true);
-    setError(null);
-    setServerErrors([]);
-    try {
-      const name = patientName.trim();
-      const response = await predict({
-        mode,
-        inputs,
-        include_explanation: true,
-        save_to_history: saveToHistory,
-        patient_name: saveToHistory && name ? name : undefined,
-      });
-      setResult({ response, submitted: inputs });
-      requestAnimationFrame(() => resultsRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }));
-    } catch (e) {
-      if (e instanceof ApiError && e.status === 422) {
-        setServerErrors(e.details);
-      } else if (e instanceof ApiError) {
-        setError({ message: e.message, details: e.details });
-      } else {
-        setError({ message: "Something went wrong.", details: [] });
-      }
-    } finally {
-      setSubmitting(false);
-    }
-  }
-
+function ProductPreview() {
   return (
-    <div className="app-shell">
-      <Navbar tab={tab} onChange={setTab} />
-      <main className="container page">
-        <AnimatePresence mode="wait" initial={false}>
-          <motion.div
-            key={tab}
-            initial={{ opacity: 0, y: 14 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -8 }}
-            transition={SPRING}
-          >
-        {tab === "assessment" && (
-          <>
-            <div className="page-head">
-              <div className="eyebrow">Preventive screening support</div>
-              <h1>Estimate risk for three conditions, independently.</h1>
+    <figure className="lp-preview" aria-label="Example of a Hale result screen with illustrative values">
+      <div className="lp-preview-bar" aria-hidden>
+        <span />
+        <span />
+        <span />
+        <em>hale · screening workspace</em>
+      </div>
+      <div className="lp-preview-body" aria-hidden>
+        <div className="lp-preview-head">
+          <div>
+            <strong>Risk summary</strong>
+            <small>1 of 3 estimates is at or above its screening threshold</small>
+          </div>
+          <span className="lp-chip">Example</span>
+        </div>
+        <div className="lp-preview-tiles">
+          {PREVIEW.map((t) => (
+            <div key={t.name} className={`lp-ptile ${t.positive ? "pos" : "neg"}`}>
+              <span className="lp-ptile-name">{t.name}</span>
+              <span className="lp-ptile-pct">{t.pct}</span>
+              <span className="lp-ptile-thr">threshold {t.thr}</span>
+              <span className="lp-ptrack">
+                <span className="lp-pfill" style={{ width: `${t.fill * 100}%` }} />
+                <span className="lp-ppin" style={{ left: `${t.pin * 100}%` }} />
+              </span>
+            </div>
+          ))}
+        </div>
+        <div className="lp-preview-factors">
+          <div className="lp-pf-title">Diabetes · key contributing factors</div>
+          {PREVIEW_FACTORS.map((f) => (
+            <div className="lp-pf-row" key={f.label}>
+              <span className="lp-pf-label">
+                {f.label}
+                <small>{f.value}</small>
+              </span>
+              <span className="lp-pf-plot">
+                <span className="lp-pf-center" />
+                <span className={`lp-pf-bar ${f.up ? "up" : "down"}`} style={{ width: `${f.w * 50}%` }} />
+              </span>
+            </div>
+          ))}
+        </div>
+      </div>
+      <figcaption className="sr-only">
+        Illustrative example: three risk tiles (cardiovascular 6.4% below threshold, diabetes 24.1% above threshold,
+        hypertension 38.2% below threshold) and the factors behind the diabetes estimate.
+      </figcaption>
+    </figure>
+  );
+}
+
+export default function LandingPage() {
+  return (
+    <div className="lp">
+      <ApiWarmup />
+      <a href="#main" className="lp-skip">
+        Skip to content
+      </a>
+      <header className="lp-header">
+        <div className="lp-container lp-header-inner">
+          <Link href="/" className="lp-brand" aria-label="Hale home">
+            <HaleMark size={32} />
+            <span>Hale</span>
+          </Link>
+          <nav aria-label="Sections" className="lp-nav">
+            <a href="#how">How it works</a>
+            <a href="#conditions">Conditions</a>
+            <a href="#smartwatch">Smartwatch</a>
+            <a href="#evidence">Evidence</a>
+          </nav>
+          <Link href="/app" className="lp-btn lp-btn-primary lp-btn-sm">
+            Open workspace <ArrowRight size={15} aria-hidden />
+          </Link>
+        </div>
+      </header>
+
+      <main id="main">
+        {/* ------------------------------------------------------------ hero */}
+        <section className="lp-hero">
+          <div className="lp-container lp-hero-grid">
+            <div className="lp-hero-copy">
+              <span className="lp-eyebrow">
+                <span className="lp-dot" aria-hidden /> Preventive screening · research prototype
+              </span>
+              <h1>
+                See risk early.
+                <br />
+                <span>Stay hale.</span>
+              </h1>
+              <p className="lp-lede">
+                Hale estimates your risk of <strong>heart disease</strong>, <strong>diabetes</strong> and{" "}
+                <strong>hypertension</strong> from everyday health information, and shows what drives each estimate.
+              </p>
+              <div className="lp-cta-row">
+                <Link href="/app" className="lp-btn lp-btn-primary">
+                  Start a screening <ArrowRight size={16} aria-hidden />
+                </Link>
+                <a href="#how" className="lp-btn lp-btn-ghost">
+                  See how it works
+                </a>
+              </div>
+              <ul className="lp-checks">
+                <li>
+                  <Check size={15} aria-hidden /> No sign-up
+                </li>
+                <li>
+                  <Check size={15} aria-hidden /> About two minutes
+                </li>
+                <li>
+                  <Check size={15} aria-hidden /> Smartwatch import
+                </li>
+              </ul>
+            </div>
+            <ProductPreview />
+          </div>
+        </section>
+
+        {/* ------------------------------------------------------------ facts */}
+        <section className="lp-facts" aria-label="Key facts">
+          <div className="lp-container lp-facts-grid">
+            <div>
+              <strong>3</strong>
+              <span>conditions estimated independently</span>
+            </div>
+            <div>
+              <strong>7,809</strong>
+              <span>US adults in the NHANES 2021–2023 training data</span>
+            </div>
+            <div>
+              <strong>13 / 29</strong>
+              <span>inputs in Basic / Extended + Labs mode</span>
+            </div>
+            <div>
+              <strong>0.77–0.84</strong>
+              <span>ROC-AUC on a held-out test set</span>
+            </div>
+          </div>
+        </section>
+
+        {/* ------------------------------------------------------------ how */}
+        <section id="how" className="lp-section">
+          <div className="lp-container">
+            <div className="lp-section-head">
+              <span className="lp-kicker">How it works</span>
+              <h2>From a few measurements to a clear picture</h2>
+            </div>
+            <ol className="lp-steps">
+              {STEPS.map((s, i) => (
+                <li key={s.title} className="lp-card lp-step">
+                  <span className="lp-step-num" aria-hidden>
+                    {i + 1}
+                  </span>
+                  <span className="lp-icon" aria-hidden>
+                    <s.icon size={20} />
+                  </span>
+                  <h3>{s.title}</h3>
+                  <p>{s.text}</p>
+                </li>
+              ))}
+            </ol>
+          </div>
+        </section>
+
+        {/* ------------------------------------------------------------ conditions */}
+        <section id="conditions" className="lp-section lp-section-alt">
+          <div className="lp-container">
+            <div className="lp-section-head">
+              <span className="lp-kicker">Conditions</span>
+              <h2>Three estimates, never blended into one score</h2>
               <p>
-                Enter what you know. Each condition is assessed by its own model and reported with an estimated
-                probability, the screening threshold it is compared against, and the factors that contributed most.
+                Each condition has its own model, its own screening threshold and its own explanation, so one
+                result never hides another.
               </p>
             </div>
-
-            <div className="workspace">
-              <AssessmentForm
-                mode={mode}
-                onModeChange={(m) => {
-                  setMode(m);
-                  setServerErrors([]);
-                }}
-                features={features}
-                featuresError={featuresError}
-                featuresLoading={featuresLoading}
-                onRetry={() => void loadFeatures(mode)}
-                values={values}
-                onValueChange={(name, v) => setValues((prev) => ({ ...prev, [name]: v }))}
-                onFill={(p) => {
-                  setValues(p.values);
-                  setServerErrors([]);
-                }}
-                onReset={() => {
-                  setValues({});
-                  setServerErrors([]);
-                }}
-                profiles={PROFILES[mode]}
-                saveToHistory={saveToHistory}
-                onSaveToHistoryChange={setSaveToHistory}
-                patientName={patientName}
-                onPatientNameChange={setPatientName}
-                submitting={submitting}
-                onSubmit={handleSubmit}
-                serverErrors={serverErrors}
-              />
-
-              <section ref={resultsRef} style={{ scrollMarginTop: 90 }} aria-label="Results">
-                {submitting ? (
-                  <ResultsSkeleton />
-                ) : error ? (
-                  <div className="banner banner-error" role="alert">
-                    <AlertCircle size={16} />
+            <div className="lp-conditions">
+              {CONDITIONS.map((c) => (
+                <article key={c.key} className="lp-card lp-condition">
+                  <span className={`lp-icon lp-icon-${c.key}`} aria-hidden>
+                    <c.icon size={20} />
+                  </span>
+                  <h3>{c.name}</h3>
+                  <p>{c.what}</p>
+                  <dl className="lp-auc">
                     <div>
-                      <strong>{error.message}</strong>
-                      {error.details.length > 0 && (
-                        <ul>
-                          {error.details.slice(0, 5).map((d) => (
-                            <li key={d}>{d}</li>
-                          ))}
-                        </ul>
-                      )}
+                      <dt>Basic</dt>
+                      <dd>{c.aucA}</dd>
                     </div>
-                  </div>
-                ) : result ? (
-                  <motion.div
-                    key={result.response.submission_id}
-                    className="stack"
-                    initial="hidden"
-                    animate="show"
-                    variants={{ show: { transition: { staggerChildren: 0.12 } } }}
-                  >
-                    <div className="results-head">
-                      <h2>Assessment results</h2>
-                      <span className="mono" style={{ color: "var(--faint)" }}>
-                        Mode {result.response.mode} · {new Date(result.response.created_at).toLocaleString()}
-                      </span>
+                    <div>
+                      <dt>With labs</dt>
+                      <dd>{c.aucB}</dd>
                     </div>
-
-                    {result.response.warnings.length > 0 && (
-                      <div className="banner banner-warn">
-                        <TriangleAlert size={16} />
-                        <div>
-                          {result.response.warnings.map((w) => (
-                            <div key={w}>{w}</div>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-                    {result.response.input_adjustments.length > 0 && (
-                      <div className="banner banner-info">
-                        <Info size={16} />
-                        <div>
-                          {result.response.input_adjustments.map((a) => (
-                            <div key={a}>{a}</div>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-
-                    {result.response.results.map((r) => (
-                      <DiseaseResultCard
-                        key={r.config_key}
-                        result={r}
-                        submitted={result.submitted}
-                        labels={labels}
-                        units={units}
-                      />
-                    ))}
-
-                    {result.response.history_saved && (
-                      <div className="disclaimer" style={{ color: "var(--neg-ink)" }}>
-                        <CheckCircle2 size={16} />
-                        <span>Saved to history.</span>
-                      </div>
-                    )}
-                    <DisclaimerNote text={result.response.disclaimer} />
-                  </motion.div>
-                ) : (
-                  <div className="glass empty">
-                    <div className="empty-icon" aria-hidden>
-                      <ClipboardList size={26} />
-                    </div>
-                    <h3>Your estimates will appear here</h3>
-                    <p>
-                      Age, sex and BMI are required. Everything else is optional; adding more information, such as
-                      blood pressure or laboratory results, gives the models more to work with.
-                    </p>
-                    <div className="preview-trio" aria-hidden>
-                      <div className="preview-chip">Cardiovascular</div>
-                      <div className="preview-chip">Diabetes</div>
-                      <div className="preview-chip">Hypertension</div>
-                    </div>
-                  </div>
-                )}
-              </section>
+                  </dl>
+                  <span className="lp-auc-note">Test-set ROC-AUC</span>
+                </article>
+              ))}
             </div>
-          </>
-        )}
+          </div>
+        </section>
 
-        {tab === "history" && <HistoryView />}
-        {tab === "performance" && <ModelPerformanceView />}
-          </motion.div>
-        </AnimatePresence>
+        {/* ------------------------------------------------------------ features */}
+        <section className="lp-section">
+          <div className="lp-container">
+            <div className="lp-section-head">
+              <span className="lp-kicker">Why Hale</span>
+              <h2>Built to be understood and trusted</h2>
+            </div>
+            <div className="lp-features">
+              {FEATURES.map((f) => (
+                <div key={f.title} className="lp-feature">
+                  <span className="lp-icon" aria-hidden>
+                    <f.icon size={18} />
+                  </span>
+                  <div>
+                    <h3>{f.title}</h3>
+                    <p>{f.text}</p>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </section>
+
+        {/* ------------------------------------------------------------ smartwatch */}
+        <section id="smartwatch" className="lp-section lp-section-alt">
+          <div className="lp-container lp-split">
+            <div>
+              <span className="lp-kicker">Smartwatch</span>
+              <h2>A week on your wrist, turned into inputs</h2>
+              <p>
+                Hale reads a smartwatch export, checks its quality (days worn, sensor glitches, charging gaps) and
+                suggests values for the assessment. You review and apply them; nothing is stored.
+              </p>
+              <ul className="lp-list">
+                <li>
+                  <Check size={15} aria-hidden /> <span>Resting pulse from the median daily resting heart rate</span>
+                </li>
+                <li>
+                  <Check size={15} aria-hidden />{" "}
+                  <span>Activity level from workouts, using the same rule as the training survey</span>
+                </li>
+                <li>
+                  <Check size={15} aria-hidden /> <span>Sitting time and BMI from the profile and daily summaries</span>
+                </li>
+                <li>
+                  <ShieldAlert size={15} aria-hidden />{" "}
+                  <span>Cuffless blood pressure is shown but never applied by default</span>
+                </li>
+              </ul>
+              <div className="lp-roadmap">
+                <span className="lp-tag on">Today: CSV export</span>
+                <span className="lp-tag">Next: live sensor feed</span>
+              </div>
+            </div>
+            <div className="lp-card lp-watch" aria-hidden>
+              <div className="lp-watch-head">
+                <span className="lp-icon lp-icon-sky">
+                  <Watch size={18} />
+                </span>
+                <div>
+                  <strong>Smartwatch summary</strong>
+                  <small>7 of 7 valid days · 2,731 readings</small>
+                </div>
+              </div>
+              <div className="lp-week">
+                {WEEK.map((d) => (
+                  <div key={d.d} className="lp-week-col">
+                    <span className="lp-week-plot">
+                      <span className="lp-week-bar" style={{ height: `${d.steps * 100}%` }} />
+                      <span className="lp-week-dot" style={{ bottom: `${d.hr * 100}%` }} />
+                    </span>
+                    <small>{d.d}</small>
+                  </div>
+                ))}
+              </div>
+              <div className="lp-watch-values">
+                <div>
+                  <span>Resting pulse</span>
+                  <strong>62 bpm</strong>
+                  <em className="good">Good</em>
+                </div>
+                <div>
+                  <span>Activity</span>
+                  <strong>High</strong>
+                  <em className="good">Good</em>
+                </div>
+                <div>
+                  <span>Sitting time</span>
+                  <strong>540 min/day</strong>
+                  <em className="approx">Approximate</em>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {/* ------------------------------------------------------------ evidence */}
+        <section id="evidence" className="lp-section">
+          <div className="lp-container lp-split lp-split-even">
+            <div>
+              <span className="lp-kicker">Evidence</span>
+              <h2>Trained and tested on national survey data</h2>
+              <p>
+                Models were developed on NHANES 2021–2023, a US national health examination survey. Models and
+                settings were chosen by cross-validation on the training data, locked, and only then checked once
+                on a held-out test set. There has been no external validation yet.
+              </p>
+              <p>
+                The workspace&apos;s <strong>Model performance</strong> view lists ROC-AUC, PR-AUC, calibration,
+                sensitivity and specificity for every model, and how Basic and Extended + Labs mode compare.
+              </p>
+            </div>
+            <div className="lp-card lp-table-card">
+              <table className="lp-table">
+                <caption>Held-out test-set ROC-AUC</caption>
+                <thead>
+                  <tr>
+                    <th scope="col">Condition</th>
+                    <th scope="col">Basic</th>
+                    <th scope="col">With labs</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {CONDITIONS.map((c) => (
+                    <tr key={c.key}>
+                      <th scope="row">{c.name}</th>
+                      <td>{c.aucA}</td>
+                      <td>{c.aucB}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              <p className="lp-fine">
+                ROC-AUC measures how well a model ranks people by risk: 0.5 is chance and 1.0 is perfect.
+              </p>
+            </div>
+          </div>
+        </section>
+
+        {/* ------------------------------------------------------------ responsible use */}
+        <section className="lp-section lp-section-tight">
+          <div className="lp-container">
+            <div className="lp-notice">
+              <ShieldAlert size={20} aria-hidden />
+              <div>
+                <h2>Responsible use</h2>
+                <p>
+                  Hale is a research prototype for preventive screening conversations. It does not diagnose, and
+                  its estimates are not medical advice. The models learned from US adults, so estimates for other
+                  populations are indicative. Cardiovascular results reflect self-reported diagnoses. Always
+                  discuss results with a qualified clinician.
+                </p>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {/* ------------------------------------------------------------ final CTA */}
+        <section className="lp-final">
+          <div className="lp-container lp-final-inner">
+            <div>
+              <h2>Ready when you are.</h2>
+              <p>Three estimates, the reasons behind them, in about two minutes.</p>
+            </div>
+            <Link href="/app" className="lp-btn lp-btn-light">
+              Start a screening <Activity size={16} aria-hidden />
+            </Link>
+          </div>
+        </section>
       </main>
+
+      <footer className="lp-footer">
+        <div className="lp-container lp-footer-inner">
+          <div className="lp-brand lp-brand-footer">
+            <HaleMark size={26} />
+            <span>Hale</span>
+            <small>See risk early. Stay hale.</small>
+          </div>
+          <p>Research prototype · Not a diagnostic device · Data: CDC NHANES 2021–2023</p>
+        </div>
+      </footer>
     </div>
   );
 }

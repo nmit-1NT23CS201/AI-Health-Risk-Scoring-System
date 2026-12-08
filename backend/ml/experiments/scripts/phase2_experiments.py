@@ -12,7 +12,7 @@ Protocol
   Stage 1F protocol (base on train, calibrator on validation, threshold fixed from Stage 2 CV).
 Nothing outside backend/ml/experiments/ is written.
 
-Usage: .venv/Scripts/python.exe backend/ml/experiments/scripts/phase2_experiments.py [stage1|stage2|final|all]
+Usage: venv\\Scripts\\python.exe backend/ml/experiments/scripts/phase2_experiments.py [stage1|stage2|final|all]
 """
 from __future__ import annotations
 
@@ -185,14 +185,8 @@ def lr(C=1.0, cw=None, imputer="median_ind", l1_ratio=None):
     return Pipeline([("imp", imp), ("sc", StandardScaler()), ("clf", LogisticRegression(**kw))])
 
 
-class SplineLR(Pipeline):
-    pass
-
-
 def spline_lr(spline_cols, n_cols, C=1.0, cw=None):
-    others = [i for i in range(n_cols) if i not in spline_cols]
     ct = ColumnTransformer([("spl", SplineTransformer(n_knots=4, degree=3), spline_cols)], remainder="passthrough")
-    _ = others
     return Pipeline([("imp", SimpleImputer(strategy="median", add_indicator=True)), ("ct", ct),
                      ("sc", StandardScaler()), ("clf", LogisticRegression(C=C, class_weight=cw, max_iter=5000))])
 
@@ -465,11 +459,6 @@ def summarize_stage2(per, gaps, y, F, shifts_mean, shifts_abs):
         res["B4_shift_mean"] = [float(np.mean(shifts_mean)), float(np.std(shifts_mean))]
         res["B4_shift_abs"] = [float(np.mean(shifts_abs)), float(np.std(shifts_abs))]
     return res
-
-
-def pick_best(s1, key):
-    """Best stage-1 candidate across Track C models × Track A feature sets (combo runs)."""
-    return s1["best"]
 
 
 def run_combo_and_select(key, s1):

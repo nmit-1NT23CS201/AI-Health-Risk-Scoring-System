@@ -1,70 +1,70 @@
-# Model V2 Baseline Benchmark Summary
+# Model V2 Baseline Benchmark Summary (Stage 1D)
 
-> Stage 1D — Model Benchmarking across 6 configurations (NHANES 2021–2023)
+Untuned baselines fitted on TRAIN and evaluated on VALIDATION only (threshold 0.50 for recall/specificity). The test split is not used in this stage. These numbers are descriptive; final model families are selected in Stage 1F by 5-fold CV ROC-AUC of the tuned candidates.
 
-## CVD_MODE_A
 
-| Rank | Model | Val ROC-AUC | Val PR-AUC | Val Recall | Val Specificity | Test ROC-AUC | Test PR-AUC |
-|---|---|---|---|---|---|---|---|
-| 1 | logistic_regression | 0.8166 | 0.3714 | 0.1088 | 0.9883 | 0.8125 | 0.3792 |
-| 2 | logistic_regression_balanced | 0.8159 | 0.3746 | 0.7959 | 0.6826 | 0.8105 | 0.3740 |
-| 3 | random_forest_balanced | 0.7947 | 0.3225 | 0.3265 | 0.9189 | 0.7755 | 0.3091 |
-| 4 | hist_gradient_boosting | 0.7863 | 0.3123 | 0.1293 | 0.9736 | 0.7916 | 0.3551 |
-| 5 | random_forest | 0.7821 | 0.3140 | 0.0612 | 0.9873 | 0.7821 | 0.3512 |
-| 6 | hist_gradient_boosting_balanced | 0.7750 | 0.3114 | 0.5374 | 0.8086 | 0.7920 | 0.3662 |
+## cvd_mode_a
 
-## CVD_MODE_B
+| Model | Val ROC-AUC | Val PR-AUC | Val Brier | Val Recall@0.5 | Val Spec@0.5 |
+|---|---|---|---|---|---|
+| logistic_regression | 0.8175 | 0.3712 | 0.0924 | 0.1020 | 0.9873 |
+| logistic_regression_balanced | 0.8170 | 0.3745 | 0.1846 | 0.8163 | 0.6836 |
+| random_forest_balanced | 0.7973 | 0.3172 | 0.1097 | 0.2993 | 0.9248 |
+| random_forest | 0.7967 | 0.3313 | 0.0958 | 0.0748 | 0.9873 |
+| hist_gradient_boosting | 0.7853 | 0.3057 | 0.1010 | 0.1088 | 0.9736 |
+| hist_gradient_boosting_balanced | 0.7660 | 0.3141 | 0.1415 | 0.5646 | 0.8086 |
 
-| Rank | Model | Val ROC-AUC | Val PR-AUC | Val Recall | Val Specificity | Test ROC-AUC | Test PR-AUC |
-|---|---|---|---|---|---|---|---|
-| 1 | logistic_regression_balanced | 0.8323 | 0.4221 | 0.8231 | 0.7148 | 0.8191 | 0.4219 |
-| 2 | logistic_regression | 0.8319 | 0.4208 | 0.1565 | 0.9873 | 0.8200 | 0.4289 |
-| 3 | random_forest_balanced | 0.8250 | 0.3923 | 0.4286 | 0.9277 | 0.7973 | 0.3388 |
-| 4 | random_forest | 0.8135 | 0.3587 | 0.0680 | 0.9873 | 0.7996 | 0.3763 |
-| 5 | hist_gradient_boosting_balanced | 0.8127 | 0.4178 | 0.5646 | 0.8643 | 0.7909 | 0.3761 |
-| 6 | hist_gradient_boosting | 0.8111 | 0.3675 | 0.1633 | 0.9746 | 0.8024 | 0.3980 |
+## cvd_mode_b
 
-## DIABETES_MODE_A
+| Model | Val ROC-AUC | Val PR-AUC | Val Brier | Val Recall@0.5 | Val Spec@0.5 |
+|---|---|---|---|---|---|
+| logistic_regression_balanced | 0.8325 | 0.4203 | 0.1735 | 0.8231 | 0.7148 |
+| logistic_regression | 0.8319 | 0.4181 | 0.0889 | 0.1565 | 0.9873 |
+| random_forest_balanced | 0.8269 | 0.3790 | 0.1006 | 0.3265 | 0.9326 |
+| random_forest | 0.8190 | 0.3650 | 0.0921 | 0.0884 | 0.9863 |
+| hist_gradient_boosting | 0.8125 | 0.3626 | 0.0954 | 0.1633 | 0.9727 |
+| hist_gradient_boosting_balanced | 0.8087 | 0.3722 | 0.1198 | 0.5782 | 0.8545 |
 
-| Rank | Model | Val ROC-AUC | Val PR-AUC | Val Recall | Val Specificity | Test ROC-AUC | Test PR-AUC |
-|---|---|---|---|---|---|---|---|
-| 1 | hist_gradient_boosting | 0.7967 | 0.4057 | 0.2212 | 0.9481 | 0.7810 | 0.4145 |
-| 2 | logistic_regression_balanced | 0.7928 | 0.4128 | 0.7308 | 0.7009 | 0.7841 | 0.4183 |
-| 3 | hist_gradient_boosting_balanced | 0.7926 | 0.4091 | 0.6106 | 0.7913 | 0.7918 | 0.4541 |
-| 4 | logistic_regression | 0.7925 | 0.4120 | 0.1827 | 0.9657 | 0.7831 | 0.4178 |
-| 5 | random_forest_balanced | 0.7882 | 0.3729 | 0.4183 | 0.8660 | 0.7673 | 0.3852 |
-| 6 | random_forest | 0.7875 | 0.3933 | 0.1490 | 0.9564 | 0.7586 | 0.3982 |
+## diabetes_mode_a
 
-## DIABETES_MODE_B
+| Model | Val ROC-AUC | Val PR-AUC | Val Brier | Val Recall@0.5 | Val Spec@0.5 |
+|---|---|---|---|---|---|
+| hist_gradient_boosting_balanced | 0.8021 | 0.4662 | 0.1463 | 0.5783 | 0.8255 |
+| hist_gradient_boosting | 0.7990 | 0.4885 | 0.1273 | 0.2831 | 0.9485 |
+| logistic_regression | 0.7945 | 0.4708 | 0.1282 | 0.2108 | 0.9671 |
+| logistic_regression_balanced | 0.7931 | 0.4680 | 0.1821 | 0.6928 | 0.7282 |
+| random_forest | 0.7911 | 0.4752 | 0.1275 | 0.2169 | 0.9599 |
+| random_forest_balanced | 0.7896 | 0.4637 | 0.1388 | 0.4819 | 0.8712 |
 
-| Rank | Model | Val ROC-AUC | Val PR-AUC | Val Recall | Val Specificity | Test ROC-AUC | Test PR-AUC |
-|---|---|---|---|---|---|---|---|
-| 1 | hist_gradient_boosting | 0.8234 | 0.4644 | 0.3365 | 0.9439 | 0.8003 | 0.4594 |
-| 2 | logistic_regression_balanced | 0.8167 | 0.4860 | 0.7067 | 0.7300 | 0.7966 | 0.4307 |
-| 3 | logistic_regression | 0.8157 | 0.4821 | 0.3029 | 0.9502 | 0.7938 | 0.4285 |
-| 4 | hist_gradient_boosting_balanced | 0.8140 | 0.4638 | 0.5625 | 0.8390 | 0.8037 | 0.4503 |
-| 5 | random_forest_balanced | 0.8063 | 0.4400 | 0.4423 | 0.8816 | 0.7741 | 0.3966 |
-| 6 | random_forest | 0.8033 | 0.4580 | 0.2212 | 0.9626 | 0.7801 | 0.4363 |
+## diabetes_mode_b
 
-## HYPERTENSION_MODE_A
+| Model | Val ROC-AUC | Val PR-AUC | Val Brier | Val Recall@0.5 | Val Spec@0.5 |
+|---|---|---|---|---|---|
+| random_forest | 0.8498 | 0.5668 | 0.1137 | 0.2711 | 0.9614 |
+| hist_gradient_boosting | 0.8493 | 0.5652 | 0.1140 | 0.4277 | 0.9442 |
+| logistic_regression | 0.8449 | 0.5557 | 0.1149 | 0.3253 | 0.9557 |
+| random_forest_balanced | 0.8447 | 0.5492 | 0.1239 | 0.5241 | 0.8970 |
+| logistic_regression_balanced | 0.8425 | 0.5479 | 0.1611 | 0.7892 | 0.7582 |
+| hist_gradient_boosting_balanced | 0.8425 | 0.5642 | 0.1238 | 0.6024 | 0.8698 |
 
-| Rank | Model | Val ROC-AUC | Val PR-AUC | Val Recall | Val Specificity | Test ROC-AUC | Test PR-AUC |
-|---|---|---|---|---|---|---|---|
-| 1 | logistic_regression | 0.7884 | 0.6807 | 0.6820 | 0.7567 | 0.7663 | 0.6550 |
-| 2 | logistic_regression_balanced | 0.7883 | 0.6803 | 0.7760 | 0.6836 | 0.7661 | 0.6541 |
-| 3 | random_forest | 0.7788 | 0.6746 | 0.6560 | 0.7403 | 0.7437 | 0.6446 |
-| 4 | random_forest_balanced | 0.7771 | 0.6679 | 0.7260 | 0.7045 | 0.7394 | 0.6366 |
-| 5 | hist_gradient_boosting_balanced | 0.7731 | 0.6703 | 0.7300 | 0.6925 | 0.7470 | 0.6618 |
-| 6 | hist_gradient_boosting | 0.7709 | 0.6709 | 0.6640 | 0.7522 | 0.7455 | 0.6630 |
+## hypertension_mode_a
 
-## HYPERTENSION_MODE_B
+| Model | Val ROC-AUC | Val PR-AUC | Val Brier | Val Recall@0.5 | Val Spec@0.5 |
+|---|---|---|---|---|---|
+| logistic_regression_balanced | 0.7739 | 0.6917 | 0.1948 | 0.7755 | 0.6530 |
+| logistic_regression | 0.7737 | 0.6921 | 0.1919 | 0.7015 | 0.6961 |
+| random_forest_balanced | 0.7595 | 0.6587 | 0.1987 | 0.7806 | 0.6489 |
+| random_forest | 0.7588 | 0.6584 | 0.1980 | 0.7372 | 0.6674 |
+| hist_gradient_boosting_balanced | 0.7532 | 0.6875 | 0.2039 | 0.7628 | 0.6550 |
+| hist_gradient_boosting | 0.7476 | 0.6735 | 0.2048 | 0.6964 | 0.6961 |
 
-| Rank | Model | Val ROC-AUC | Val PR-AUC | Val Recall | Val Specificity | Test ROC-AUC | Test PR-AUC |
-|---|---|---|---|---|---|---|---|
-| 1 | hist_gradient_boosting_balanced | 0.7983 | 0.7186 | 0.7400 | 0.7119 | 0.7637 | 0.6748 |
-| 2 | hist_gradient_boosting | 0.7971 | 0.7149 | 0.6760 | 0.7597 | 0.7633 | 0.6755 |
-| 3 | logistic_regression | 0.7938 | 0.7002 | 0.6940 | 0.7507 | 0.7727 | 0.6743 |
-| 4 | logistic_regression_balanced | 0.7936 | 0.6996 | 0.7720 | 0.6910 | 0.7725 | 0.6732 |
-| 5 | random_forest_balanced | 0.7918 | 0.7007 | 0.7380 | 0.7284 | 0.7584 | 0.6566 |
-| 6 | random_forest | 0.7891 | 0.6943 | 0.6860 | 0.7493 | 0.7592 | 0.6594 |
+## hypertension_mode_b
 
+| Model | Val ROC-AUC | Val PR-AUC | Val Brier | Val Recall@0.5 | Val Spec@0.5 |
+|---|---|---|---|---|---|
+| logistic_regression | 0.7913 | 0.7245 | 0.1849 | 0.7347 | 0.7290 |
+| logistic_regression_balanced | 0.7911 | 0.7241 | 0.1878 | 0.7959 | 0.6550 |
+| random_forest | 0.7871 | 0.7182 | 0.1879 | 0.7245 | 0.7043 |
+| random_forest_balanced | 0.7860 | 0.7169 | 0.1892 | 0.7628 | 0.6776 |
+| hist_gradient_boosting | 0.7807 | 0.7327 | 0.1924 | 0.7143 | 0.7105 |
+| hist_gradient_boosting_balanced | 0.7762 | 0.7280 | 0.1963 | 0.7423 | 0.6940 |

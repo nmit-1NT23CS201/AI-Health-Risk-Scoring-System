@@ -28,11 +28,23 @@ def test_six_configs_loaded_from_json(registry):
         assert len(b.sha256) == 64
 
 
-def test_locked_thresholds_and_feature_counts_match_spec(registry):
-    expected = {"cvd_mode_a": (0.13, 13), "cvd_mode_b": (0.15, 29), "diabetes_mode_a": (0.15, 13),
-                "diabetes_mode_b": (0.17, 27), "hypertension_mode_a": (0.41, 11), "hypertension_mode_b": (0.52, 27)}
+def test_locked_thresholds_and_feature_sets_are_consistent(registry):
+    """Values come from stage_1f_results.json (single source of truth); check the invariants."""
     for b in registry.all():
-        assert (b.threshold, len(b.features)) == expected[b.config_key]
+        assert 0 < b.threshold < 1
+        assert {"age", "gender", "bmi"} <= set(b.features)
+    for d in ("cvd", "diabetes", "hypertension"):
+        a, bb = registry.get(d, "A"), registry.get(d, "B")
+        assert set(a.features) < set(bb.features)  # Mode B = Mode A + laboratory biomarkers
+    # target-defining measurements are never model inputs
+    assert not {"hba1c", "fasting_glucose"} & set(registry.get("diabetes", "B").features)
+    assert not {"mean_sbp", "mean_dbp"} & set(registry.get("hypertension", "B").features)
+
+
+def test_artifact_hashes_are_pinned_and_verified(registry):
+    recs = {r["config_key"]: r for r in _results()["results"]}
+    for b in registry.all():
+        assert b.sha256 == recs[b.config_key]["artifact_sha256"]
 
 
 def test_calibrated_artifacts_are_sigmoid_cv_wrappers(registry):
@@ -65,6 +77,8 @@ def _tampered(tmp_path, mutate):
         (lambda d: d["results"][3].update(selected_calibration_method="isotonic"), "sigmoid"),
         (lambda d: d["results"][4]["features"].append("not_a_real_feature") or d["results"][4].update(n_features=12), "encoder"),
         (lambda d: d["results"].pop(), "six configs"),
+        (lambda d: d["results"][5].pop("artifact_sha256"), "artifact_sha256"),
+        (lambda d: d["results"][5].update(artifact_sha256="ABC"), "artifact_sha256"),
     ],
 )
 def test_tampered_results_json_fails_startup(tmp_path, mutate, needle):
@@ -81,14 +95,34 @@ def test_missing_artifact_fails_startup(tmp_path):
     assert len([r for r in ei.value.reasons if "artifact not found" in r]) == 6
 
 
-def test_corrupt_artifact_fails_startup(tmp_path):
+def _write_fake_artifacts(tmp_path, payload: bytes):
     for rec in _results()["results"]:
         dest = tmp_path.joinpath(*rec["artifact_paths"]["joblib"].replace("\\", "/").split("/"))
         dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_bytes(b"not a joblib file")
+        dest.write_bytes(payload)
+
+
+def test_swapped_artifact_is_never_deserialized(tmp_path, monkeypatch):
+    """A file whose hash differs from the pinned one is rejected BEFORE joblib.load (unpickling runs code)."""
+    import joblib
+
+    _write_fake_artifacts(tmp_path, b"not the pinned model")
     shutil.copy(config.DEFAULT_RESULTS_JSON, tmp_path / "stage_1f_results.json")
+    calls = []
+    monkeypatch.setattr(joblib, "load", lambda *a, **k: calls.append(a))
     with pytest.raises(RegistryLoadError) as ei:
         load_registry(tmp_path / "stage_1f_results.json", backend_dir=tmp_path)
+    assert len([r for r in ei.value.reasons if "sha256 mismatch" in r]) == 6 and calls == []
+
+
+def test_corrupt_artifact_with_matching_hash_fails_startup(tmp_path):
+    import hashlib
+
+    payload = b"not a joblib file"
+    _write_fake_artifacts(tmp_path, payload)
+    p = _tampered(tmp_path, lambda d: [r.update(artifact_sha256=hashlib.sha256(payload).hexdigest()) for r in d["results"]])
+    with pytest.raises(RegistryLoadError) as ei:
+        load_registry(p, backend_dir=tmp_path)
     assert any("failed to deserialize" in r for r in ei.value.reasons)
 
 
@@ -107,10 +141,12 @@ def test_app_stays_up_with_v2_503_when_registry_broken(monkeypatch, tmp_path, pr
 
     with TestClient(app) as c:
         h = c.get("/v2/health")
-        assert h.status_code == 503 and h.json()["status"] == "unavailable" and h.json()["errors"]
+        assert h.status_code == 503 and h.json()["status"] == "unavailable" and h.json()["startup_error_count"] >= 1
+        assert "errors" not in h.json() and str(tmp_path) not in h.text  # no paths / exception text leaked
         body = {"mode": "A", "inputs": {"age": 40, "gender": "male", "bmi": 25}}
         r = c.post("/v2/predict", json=body)
-        assert r.status_code == 503 and r.json()["error"] == "v2_unavailable"
+        assert r.status_code == 503 and r.json()["error"] == "v2_unavailable" and r.json()["details"] == []
+        assert str(tmp_path) not in r.text
         assert c.get("/v2/model-metrics").status_code == 503
         assert c.get("/health").json() == {"status": "ok", "version": "2.0"}  # process stays up
     # registry recovers on the next normal startup

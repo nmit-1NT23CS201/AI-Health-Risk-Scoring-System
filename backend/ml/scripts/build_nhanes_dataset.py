@@ -93,9 +93,12 @@ from backend.ml.scripts.nhanes_quality_checks import (
     SURVEY_VARS,
     MODE_A_FEATURES,
     MODE_B_EXTRA_FEATURES,
+    CVD_PROHIBITED,
+    DM_PROHIBITED,
+    HTN_PROHIBITED,
 )
 
-PROCESSED_DIR = Path("backend/ml/data/processed/nhanes_2021_2023")
+PROCESSED_DIR = project_root / "backend" / "ml" / "data" / "processed" / "nhanes_2021_2023"
 
 
 # ---------------------------------------------------------------------------
@@ -112,6 +115,9 @@ def _write_predictor_dataset(
 ) -> Path:
     """
     Select SEQN + predictor features + target column + survey weights.
+    Rows outside the target's analysis cohort (target NaN; see nhanes_targets:
+    diabetes requires HbA1c or fasting glucose, hypertension requires >=1 BP
+    reading, every target requires an evaluable label) are DROPPED.
     Write to parquet. Returns path.
     """
     # Include SEQN, survey weights (preserved but not trained on)
@@ -124,6 +130,7 @@ def _write_predictor_dataset(
     all_cols = list(dict.fromkeys(all_cols))   # deduplicate while preserving order
 
     out = df[all_cols].copy()
+    out = out[out[target_col].notna()].reset_index(drop=True)
 
     # Verification: target column must be present
     assert target_col in out.columns, f"Target {target_col} missing from output dataset!"
@@ -159,6 +166,10 @@ def write_all_predictor_datasets(df: pd.DataFrame, out_dir: Path) -> dict[str, s
     paths = {}
     for model, preds in MODEL_PREDICTOR_SETS.items():
         tgt = target_map[model]
+        prohibited = {"cvd": CVD_PROHIBITED, "diabetes": DM_PROHIBITED, "hypertension": HTN_PROHIBITED}[model]
+        for feat_list in preds.values():
+            leaked = sorted(set(feat_list) & set(prohibited))
+            assert not leaked, f"LEAKAGE: prohibited predictors {leaked} in {model} feature set"
         for mode, feat_list in preds.items():
             key = f"{model}_{mode}"
             p = _write_predictor_dataset(df, model, mode, feat_list, tgt, out_dir)
@@ -193,7 +204,7 @@ def write_dataset_manifest(
         "> **Stage:** 1C — Data Preparation Pipeline  \n",
         "> **Source Dataset:** CDC NHANES August 2021–August 2023  \n",
         f"> **Analysis Population:** Adults aged 20+, N = {n:,}  \n",
-        "> **Status:** Preparation Complete — Awaiting Stage 1D (Train/Val/Test Split)  \n\n",
+        "> **Status:** Preparation Complete  \n\n",
         "---\n\n",
 
         "## 1. Source Files\n\n",
@@ -204,7 +215,7 @@ def write_dataset_manifest(
         "| `BPQ_L.xpt` | BP Questionnaire | 8,501 | BPQ020 (HTN target component) |\n",
         "| `SMQ_L.xpt` | Smoking | 9,015 | SMQ020, SMQ040 |\n",
         "| `ALQ_L.xpt` | Alcohol | 6,337 | ALQ111, ALQ121 |\n",
-        "| `PAQ_L.xpt` | Physical Activity | 8,153 | PAD790Q, PAD810Q, PAD680 |\n",
+        "| `PAQ_L.xpt` | Physical Activity | 8,153 | PAD790Q/PAD790U, PAD810Q/PAD810U, PAD680 |\n",
         "| `DIQ_L.xpt` | Diabetes Questionnaire | 11,744 | DIQ010, DIQ050, DIQ070 (DM target) |\n",
         "| `MCQ_L.xpt` | Medical Conditions | 11,744 | MCQ160B-F (CVD target) |\n",
         "| `GHB_L.xpt` | HbA1c Laboratory | 7,199 | LBXGH |\n",
@@ -220,7 +231,12 @@ def write_dataset_manifest(
         "- **Adult filter:** Applied first — `RIDAGEYR >= 20` → N = {n:,}\n".replace("{n:,}", f"{n:,}"),
         "- **Join type:** Left join on `SEQN` for all subsequent components\n",
         "- **Rationale:** Preserves Mode A participants without Mode B lab data. "
-        "Missing lab values appear as NaN, not as participant exclusion.\n\n",
+        "Missing lab values appear as NaN, not as participant exclusion.\n",
+        "- **Analysis cohorts (label ascertainment):** the processed files keep only rows with a "
+        "determinable target. Diabetes rows additionally require HbA1c or fasting glucose to be "
+        "measured, and hypertension rows require >=1 valid BP reading, because without the "
+        "measurement a participant can only be positive by self-report (missingness would leak "
+        "label information). CVD (self-report only) is unrestricted.\n\n",
 
         "## 3. Target Definitions\n\n",
         "### Hard CVD (target_cvd)\n",
@@ -239,12 +255,14 @@ def write_dataset_manifest(
 
         "## 4. Cleaning Rules\n\n",
         "| Rule | Variables | Action |\n|---|---|---|\n",
-        "| Refused (7/77/777/7777) | SMQ020/040, DIQ010/050/070, MCQ160B-F, BPQ020, ALQ111, PAD790Q/810Q/680 | Recoded to NaN |\n",
-        "| Don't Know (9/99/999/9999) | Same set | Recoded to NaN |\n",
+        "| Refused / Don't know (7/9) | RIAGENDR, DMDEDUC2, SMQ020/040, DIQ010/050/070, MCQ160B-F, BPQ020, ALQ111 | Recoded to NaN |\n",
+        "| Refused / Don't know (77/99) | ALQ121 | Recoded to NaN |\n",
+        "| Refused / Don't know (7777/9999) | PAD790Q, PAD810Q, PAD680 | Recoded to NaN |\n",
+        "| Code validation | All coded questionnaire variables | ValueError on undocumented codes |\n",
         "| SAS epsilon (5.4e-79) | All continuous XPT columns | Clamped to 0.0 |\n",
         "| Smoking recode | SMQ020 + SMQ040 | 0=Never, 1=Former, 2=Current → smoking_status |\n",
-        "| Alcohol recode | ALQ111 + ALQ121 | 0=Never, 1=Former, 2=Current → alcohol_frequency |\n",
-        "| Physical activity recode | PAD790Q + PAD810Q | 1=High, 2=Moderate, 3=Low → physical_activity_level |\n",
+        "| Alcohol recode | ALQ111 + ALQ121 (frequency category 0-10) | 0=Never, 1=Former/none in past year, 2=Current → alcohol_frequency |\n",
+        "| Physical activity recode | PAD790Q/U + PAD810Q/U converted to times/week (D×7, W×1, M×12/52, Y/52) | 1=High (vig≥3/wk or mod≥5/wk), 2=Moderate (some activity), 3=Low (both 0) → physical_activity_level |\n",
         "| BP means | BPXOSY1-3, BPXODI1-3, BPXOPLS1-3 | nanmean of valid readings → mean_sbp, mean_dbp, mean_pulse |\n\n",
 
         "## 5. Predictor Exclusions (Leakage Matrix)\n\n",
@@ -273,7 +291,7 @@ def write_dataset_manifest(
         "No imputation has been applied. All missing values remain as NaN.\n",
         "- Mode A has larger sample sizes because it does not require laboratory measurements.\n",
         "- Mode B has smaller effective sample sizes due to lab coverage (70.4% for routine panel, 41.1% for fasting subsample).\n",
-        "- Imputation strategy (IterativeImputer for Tier 1 labs, Median+indicator for fasting subsample) will be applied in Stage 1D during train/val/test splitting.\n\n",
+        "- As implemented downstream: median imputation (SimpleImputer fitted on training data inside the model Pipeline) for Logistic Regression and Random Forest; native NaN handling for HistGradientBoosting and XGBoost. No MICE / IterativeImputer and no missing-indicator columns are used.\n\n",
 
         "## 9. Survey-Weight Variables (Preserved, Not Applied)\n\n",
         "| Variable | Location in raw data | Purpose |\n|---|---|---|\n",
@@ -282,7 +300,7 @@ def write_dataset_manifest(
         "| WTSAF2YR | GLU_L.xpt | Fasting subsample weight (confirmed present) |\n",
         "| SDMVSTRA | DEMO_L.xpt | Masked variance pseudo-stratum |\n",
         "| SDMVPSU  | DEMO_L.xpt | Masked variance pseudo-PSU |\n\n",
-        "Survey weights will be applied during probability calibration (Stage 2), not during tree model training.\n\n",
+        "As implemented, survey weights are NOT used in model training, calibration or evaluation; all reported metrics are unweighted sample estimates.\n\n",
 
         "## 10. Output Files\n\n",
         "| File | Rows | Features | Target |\n|---|---|---|---|\n",

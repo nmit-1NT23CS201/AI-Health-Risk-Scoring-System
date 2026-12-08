@@ -87,7 +87,7 @@ def _evaluate(bundle: ModelBundle, enc: EncodedInputs, include_explanation: bool
     reason = None
     if include_explanation:
         if bundle.explainer is None:
-            reason = bundle.explanation_error or "explainer unavailable"
+            reason = "Explanations are temporarily unavailable for this model."  # details in server log
         else:
             explanation = _attributions(bundle, bundle.explainer.explain(frame), frame, probability)
     info = config.DISEASE_INFO[bundle.disease]
@@ -114,7 +114,7 @@ def _evaluate(bundle: ModelBundle, enc: EncodedInputs, include_explanation: bool
 
 
 def predict(
-    registry: ModelRegistry, request: PredictRequestA | PredictRequestB, client_id: str = "anonymous"
+    registry: ModelRegistry, request: PredictRequestA | PredictRequestB, client_id: str | None = None
 ) -> PredictResponse:
     enc = encode_inputs(request.inputs)
     evaluated = [
@@ -130,7 +130,11 @@ def predict(
         input_adjustments=enc.adjustments,
         disclaimer=config.DISCLAIMER,
     )
-    if request.save_to_history:
+    if request.save_to_history and client_id is None:
+        response.warnings.append(
+            "Not saved to history: saving requires an X-Client-ID header (history is kept per browser)."
+        )
+    elif request.save_to_history:
         # Persist only after every prediction succeeded, in one transaction. A persistence failure
         # must never turn a successful prediction into an error: degrade to a warning instead.
         try:

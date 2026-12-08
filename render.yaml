@@ -1,0 +1,52 @@
+# Render Blueprint for the Hale API (FastAPI + scikit-learn / XGBoost / SHAP).
+# Render dashboard -> New -> Blueprint -> select this repository. See docs/deployment.md.
+#
+# The Next.js frontend is deployed separately on Vercel (Root Directory: frontend).
+# History is stored in Neon PostgreSQL via DATABASE_URL; Render's disk is ephemeral, so the
+# SQLite fallback would lose data on every deploy.
+
+services:
+  - type: web
+    name: hale-api
+    runtime: python
+    # Measured footprint: ~320 MB resident with all six models and SHAP explainers loaded, so one
+    # worker fits the 512 MB free plan. Free instances sleep after ~15 min idle (first request then
+    # takes ~1 min); use "starter" for a demo that must respond instantly.
+    plan: free
+    region: singapore
+    branch: main
+    buildCommand: pip install --upgrade pip && pip install -r backend/requirements.txt
+    # --proxy-headers + --forwarded-allow-ips: take the client address from Render's proxy so the
+    # per-client rate limit on /v2/predict applies per visitor, not to the proxy as a whole.
+    startCommand: uvicorn backend.api.main:app --host 0.0.0.0 --port $PORT --proxy-headers --forwarded-allow-ips "*"
+    # 503 when the model registry failed to load, so a broken deploy never receives traffic.
+    healthCheckPath: /v2/health
+    autoDeploy: true
+    buildFilter:
+      paths:
+        - backend/**
+        - render.yaml
+      # backend/ml/data is NOT ignored: the API reads the split files for SHAP backgrounds.
+      ignoredPaths:
+        - backend/tests/**
+        - backend/ml/data/synthetic/**
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.5
+      - key: APP_ENV
+        value: production
+      - key: DATABASE_URL
+        sync: false # set in the dashboard: Neon connection string (postgresql://...?sslmode=require)
+      - key: CORS_ORIGINS
+        sync: false # set in the dashboard: https://<your-project>.vercel.app (comma-separate several)
+      - key: PREDICT_RATE_LIMIT_PER_MINUTE
+        value: "30"
+      - key: DB_CONNECT_TIMEOUT
+        value: "10"
+      # One CPU: avoid oversubscribing thread pools (also lowers memory).
+      - key: OMP_NUM_THREADS
+        value: "1"
+      - key: OPENBLAS_NUM_THREADS
+        value: "1"
+      - key: MKL_NUM_THREADS
+        value: "1"

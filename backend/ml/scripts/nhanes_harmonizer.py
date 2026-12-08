@@ -7,8 +7,9 @@ Responsibilities
 ----------------
 - Merge all 16 NHANES components using SEQN (left join from DEMO_L).
 - Filter to adults aged 20+ only.
-- Recode special NHANES missing-value codes (7/9/77/99/777/999/7777/9999)
-  to NaN for every categorical questionnaire variable.
+- Recode special NHANES missing-value codes (7/9, 77/99, 7777/9999 depending on
+  the response scale of each variable) to NaN.
+- Validate that every coded questionnaire variable only contains documented codes.
 - Recode all lifestyle categorical variables into clean 3-tier codes.
 - Compute mean SBP, DBP, and pulse from the three oscillometric readings.
 - Compute derived Indian-population anthropometric flags.
@@ -20,9 +21,12 @@ Responsibilities
 SAFETY CONTRACT
 ---------------
 - Never writes to raw/ directory.
-- Never overwrites an existing output file (safe_write pattern).
-- Raises ValueError if unexpected values are found in any categorical
-  that should have a known coding.
+- The interim parquet and cleaning log ARE overwritten on every run (a warning is
+  logged when an existing interim file is replaced); they are fully regenerable
+  from the raw XPT files.
+- Raises ValueError if any coded questionnaire variable contains a value outside
+  its documented NHANES 2021-2023 code set (see _EXPECTED_CODES), after the
+  refused/don't-know codes have been recoded to NaN.
 """
 
 from __future__ import annotations
@@ -35,12 +39,12 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from backend.ml.scripts.nhanes_loader import load_raw_component, RAW_DIR
+from backend.ml.scripts.nhanes_loader import load_raw_component, RAW_DIR, REPO_ROOT
 
 log = logging.getLogger(__name__)
 
-INTERIM_DIR = Path("backend/ml/data/interim")
-AUDIT_DIR   = Path("backend/ml/data/interim/audit")
+INTERIM_DIR = REPO_ROOT / "backend" / "ml" / "data" / "interim"
+AUDIT_DIR   = INTERIM_DIR / "audit"
 
 # ---------------------------------------------------------------------------
 # NHANES SPECIAL MISSING CODE DEFINITIONS
@@ -65,12 +69,62 @@ _MISSING_CODES_BY_VARIABLE: dict[str, list[int]] = {
     "MCQ160F":  [7, 9],
     "BPQ020":   [7, 9],
     "ALQ111":   [7, 9],
-    # Multi-digit response scale
-    "ALQ121":   [777, 999],
+    # Two-digit response scale. ALQ121 (2021-2023 codebook): 0-10 frequency
+    # categories, 77 = Refused, 99 = Don't know (verified in ALQ_L.xpt).
+    "ALQ121":   [77, 99],
+    # Four-digit response scale (verified in PAQ_L.xpt: 7777/9999 present)
     "PAD790Q":  [7777, 9999],
     "PAD810Q":  [7777, 9999],
     "PAD680":   [7777, 9999],
 }
+
+# Documented valid codes AFTER refused/don't-know recoding (NHANES 2021-2023).
+# Any other non-missing value raises ValueError in _validate_codes().
+_EXPECTED_CODES: dict[str, set] = {
+    "RIAGENDR": {1, 2},
+    "DMDEDUC2": {1, 2, 3, 4, 5},
+    "SMQ020":   {1, 2},
+    "SMQ040":   {1, 2, 3},
+    "DIQ010":   {1, 2, 3},          # 3 = borderline
+    "DIQ050":   {1, 2},
+    "DIQ070":   {1, 2},
+    "MCQ160B":  {1, 2},
+    "MCQ160C":  {1, 2},
+    "MCQ160D":  {1, 2},
+    "MCQ160E":  {1, 2},
+    "MCQ160F":  {1, 2},
+    "BPQ020":   {1, 2},
+    "ALQ111":   {1, 2},
+    "ALQ121":   set(range(0, 11)),  # 0 = never in last year ... 10 = 1-2 times in last year
+    "PAD790U":  {"", "D", "W", "M", "Y"},
+    "PAD810U":  {"", "D", "W", "M", "Y"},
+}
+
+# Unit multipliers converting a PAD790Q/PAD810Q frequency to times per week.
+_PA_UNIT_TO_PER_WEEK: dict[str, float] = {
+    "D": 7.0,         # times per day
+    "W": 1.0,         # times per week
+    "M": 12.0 / 52.0, # times per month
+    "Y": 1.0 / 52.0,  # times per year
+}
+
+
+def _validate_codes(df: pd.DataFrame) -> dict[str, list]:
+    """Raise ValueError if any coded variable holds a value outside its documented code set."""
+    observed: dict[str, list] = {}
+    for var, allowed in _EXPECTED_CODES.items():
+        if var not in df.columns:
+            continue
+        vals = set(df[var].dropna().unique().tolist())
+        unexpected = sorted(map(str, vals - allowed))
+        if unexpected:
+            raise ValueError(
+                f"[nhanes_harmonizer] Unexpected code(s) in {var}: {unexpected}. "
+                f"Allowed (after refused/don't-know recode): {sorted(map(str, allowed))}"
+            )
+        observed[var] = sorted(map(str, vals))
+    return observed
+
 
 # ---------------------------------------------------------------------------
 # RECODE SPECIFICATIONS
@@ -90,7 +144,6 @@ def _recode_smoking(df: pd.DataFrame) -> pd.Series:
     now       = df["SMQ040"]   # 1=Every day, 2=Some days, 3=Not at all, NaN=missing
 
     result = pd.Series(np.nan, index=df.index, name="smoking_status")
-    result = result.where(smoked100.isna(), np.nan)   # propagate missing
 
     # Never
     result[smoked100 == 2] = 0
@@ -104,16 +157,22 @@ def _recode_smoking(df: pd.DataFrame) -> pd.Series:
 
 def _recode_alcohol(df: pd.DataFrame) -> pd.Series:
     """
-    Source: ALQ111 (ever had alcohol?), ALQ121 (past 12-month alcohol frequency days)
+    Source: ALQ111 (ever had a drink of any kind of alcohol?),
+            ALQ121 (past-12-month drinking frequency CATEGORY, NHANES 2021-2023:
+                    0 = never in the last year, 1 = every day, 2 = nearly every day,
+                    3 = 3-4 times/week, 4 = 2 times/week, 5 = once a week,
+                    6 = 2-3 times/month, 7 = once a month, 8 = 7-11 times in last year,
+                    9 = 3-6 times in last year, 10 = 1-2 times in last year;
+                    77 = Refused, 99 = Don't know -> NaN)
     Output: alcohol_frequency
         0 = Never drinker (ALQ111 = 2)
-        1 = Former drinker (ALQ111 = 1, ALQ121 = 0)
-        2 = Current drinker (ALQ111 = 1, ALQ121 > 0)
+        1 = Former / no drinking in past 12 months (ALQ111 = 1, ALQ121 = 0)
+        2 = Current drinker (ALQ111 = 1, ALQ121 in 1..10)
         NaN = Missing
-    Rationale: ALQ111 confirms lifetime use; ALQ121 = 0 means drank in past but not in last 12 months.
+    Note: ALQ121 is an ordinal category code, NOT a count of days.
     """
     ever = df["ALQ111"]    # 1=Yes, 2=No, NaN=missing
-    freq = df["ALQ121"]    # days per year, 0 = not in past year
+    freq = df["ALQ121"]    # frequency category 0..10 (77/99 already recoded to NaN)
 
     result = pd.Series(np.nan, index=df.index, name="alcohol_frequency")
     result[ever == 2] = 0                            # Never
@@ -123,38 +182,47 @@ def _recode_alcohol(df: pd.DataFrame) -> pd.Series:
     return result
 
 
+def _activity_times_per_week(q: pd.Series, u: pd.Series) -> pd.Series:
+    """Convert an NHANES PAD790Q/PAD810Q frequency + PAD790U/PAD810U unit to times/week.
+
+    - Q == 0 (unit blank, as recorded by NHANES) -> 0 (no activity of that type).
+    - Q > 0 with unit D/W/M/Y -> Q * {7, 1, 12/52, 1/52}.
+    - Q missing (incl. 7777 refused / 9999 don't know, recoded to NaN upstream) -> NaN.
+    - Q > 0 with a blank/unknown unit -> NaN (cannot be converted; none observed in 2021-2023).
+    """
+    unit = u.fillna("").astype(str).str.strip().str.upper()
+    factor = unit.map(_PA_UNIT_TO_PER_WEEK)
+    out = pd.Series(np.nan, index=q.index, dtype="float64")
+    out[q == 0] = 0.0
+    pos = (q > 0) & factor.notna()
+    out[pos] = q[pos] * factor[pos]
+    return out
+
+
 def _recode_physical_activity(df: pd.DataFrame) -> pd.Series:
     """
-    Source: PAD790Q (moderate activity days/week), PAD810Q (vigorous activity days/week)
-    Output: physical_activity_level (WHO GPAQ 3-tier)
-        1 = High (vigorous >= 3 days/week OR moderate >= 5 days/week)
-        2 = Moderate (moderate or vigorous 1-4 / 1-2 days)
-        3 = Low / Sedentary (neither threshold met)
-        NaN = both missing
-
-    Note: PAD790Q/PAD810Q in NHANES 2021-2023 are in days per week (0–7 range).
+    Source: PAD790Q/PAD790U (moderate leisure-time activity frequency + unit),
+            PAD810Q/PAD810U (vigorous leisure-time activity frequency + unit).
+            Units: D = per day, W = per week, M = per month, Y = per year.
+            Each frequency is converted to times per week (D*7, W*1, M*12/52, Y/52)
+            in ``moderate_times_per_week`` / ``vigorous_times_per_week``.
+    Output: physical_activity_level (3-tier)
+        1 = High     (vigorous >= 3 times/week OR moderate >= 5 times/week)
+        2 = Moderate (some moderate or vigorous activity, below the High threshold)
+        3 = Low      (no moderate and no vigorous activity; both frequencies known to be 0)
+        NaN = cannot be determined (both missing, or one missing and the other 0)
     """
-    mod = df["PAD790Q"].copy()   # moderate activity days/week (0-7)
-    vig = df["PAD810Q"].copy()   # vigorous activity days/week (0-7)
+    mod = df["moderate_times_per_week"]
+    vig = df["vigorous_times_per_week"]
+
+    high = (vig >= 3) | (mod >= 5)                 # NaN comparisons are False
+    some = (vig > 0) | (mod > 0)
+    low = (vig == 0) & (mod == 0)                  # both known to be zero
 
     result = pd.Series(np.nan, index=df.index, name="physical_activity_level")
-
-    both_missing = mod.isna() & vig.isna()
-
-    # Fill NaN with 0 for logic (participants with only one type reported)
-    mod0 = mod.fillna(0)
-    vig0 = vig.fillna(0)
-
-    # WHO GPAQ-inspired thresholds:
-    high = (vig0 >= 3) | (mod0 >= 5)
-    low  = (vig0 == 0) & (mod0 == 0)
-    # moderate = everyone in between
-
+    result[some & ~high] = 2
     result[high] = 1
-    result[low]  = 3
-    result[~high & ~low] = 2
-    result[both_missing] = np.nan
-
+    result[low] = 3
     return result
 
 
@@ -306,6 +374,7 @@ def merge_nhanes(
     # -----------------------------------------------------------------------
     recode_log = _recode_missing_codes(merged)
     cleaning_log["missing_recode"] = recode_log
+    cleaning_log["observed_codes_after_recode"] = _validate_codes(merged)
     total_recoded = sum(sum(v.values()) for v in recode_log.values())
     log.info("Special-missing recode: %d values recoded to NaN across %d variables.",
              total_recoded, len(recode_log))
@@ -323,16 +392,22 @@ def merge_nhanes(
     # -----------------------------------------------------------------------
     merged["smoking_status"]        = _recode_smoking(merged)
     merged["alcohol_frequency"]     = _recode_alcohol(merged)
+    merged["moderate_times_per_week"] = _activity_times_per_week(merged["PAD790Q"], merged["PAD790U"])
+    merged["vigorous_times_per_week"] = _activity_times_per_week(merged["PAD810Q"], merged["PAD810U"])
     merged["physical_activity_level"] = _recode_physical_activity(merged)
 
     cleaning_log["derived_features"]["smoking_status"] = (
         "0=Never (SMQ020=2), 1=Former (SMQ020=1 & SMQ040=3), 2=Current (SMQ020=1 & SMQ040 in 1,2)"
     )
     cleaning_log["derived_features"]["alcohol_frequency"] = (
-        "0=Never (ALQ111=2), 1=Former (ALQ111=1 & ALQ121=0), 2=Current (ALQ111=1 & ALQ121>0)"
+        "0=Never (ALQ111=2), 1=Former/none in past 12 months (ALQ111=1 & ALQ121=0), "
+        "2=Current (ALQ111=1 & ALQ121 in 1..10). ALQ121 is a frequency CATEGORY (0-10); 77/99 -> NaN"
     )
     cleaning_log["derived_features"]["physical_activity_level"] = (
-        "1=High (vig>=3d/wk OR mod>=5d/wk), 2=Moderate (between), 3=Low (both=0)"
+        "PAD790Q/PAD810Q converted to times/week using units PAD790U/PAD810U "
+        "(D*7, W*1, M*12/52, Y/52; Q=0 -> 0; 7777/9999 -> NaN). "
+        "1=High (vigorous>=3/wk OR moderate>=5/wk), 2=Moderate (some activity, below High), "
+        "3=Low (both known 0), NaN otherwise"
     )
 
     # -----------------------------------------------------------------------

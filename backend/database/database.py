@@ -13,15 +13,19 @@ import os
 import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
+from typing import Any
 
 import psycopg
-from psycopg.rows import dict_row
+from psycopg.rows import DictRow, dict_row
 
 # SQLite location, anchored to this module so it works from any cwd (git-ignored; holds health data).
 DB_PATH = Path(__file__).resolve().parent / "healthrisk.db"
 
 V2_SCHEMA_VERSION = 1
+# Owner of rows written before per-client history existed. The API never uses it for new rows and
+# never serves it (callers must send their own X-Client-ID), so these legacy rows stay private.
 DEFAULT_CLIENT_ID = "anonymous"
+DEFAULT_CONNECT_TIMEOUT_SECONDS = 10
 
 # Exceptions the API treats as "history storage unavailable" (connection strings are never echoed).
 DB_ERRORS = (sqlite3.Error, psycopg.Error)
@@ -37,10 +41,23 @@ def backend_name():
     return "postgresql" if url.startswith(("postgres://", "postgresql://")) else "sqlite"
 
 
-def get_connection():
+def _connect_timeout():
+    try:
+        return max(1, int(os.getenv("DB_CONNECT_TIMEOUT", "") or DEFAULT_CONNECT_TIMEOUT_SECONDS))
+    except ValueError:
+        return DEFAULT_CONNECT_TIMEOUT_SECONDS
+
+
+def get_connection() -> "psycopg.Connection[DictRow] | sqlite3.Connection":
+    """A short-lived connection per operation. A connect timeout keeps an unreachable database from
+    hanging requests (the API then answers 503 for history and still returns predictions)."""
     if backend_name() == "postgresql":
-        return psycopg.connect(_database_url(), row_factory=dict_row)
-    return sqlite3.connect(DB_PATH)
+        # Connection[DictRow].connect (rather than psycopg.connect) so type checkers bind the row type
+        # to dict_row; at runtime it is the same classmethod.
+        return psycopg.Connection[DictRow].connect(
+            _database_url(), row_factory=dict_row, connect_timeout=_connect_timeout()
+        )
+    return sqlite3.connect(DB_PATH, timeout=_connect_timeout())
 
 
 @contextmanager
@@ -66,7 +83,8 @@ def _execute(conn, sql, params=()):
     return conn.execute(_q(sql), tuple(params))
 
 
-def _dicts(cursor):
+def _dicts(cursor) -> list[dict[str, Any]]:
+    """Rows as dicts for both backends (psycopg already returns dicts; sqlite3 returns tuples)."""
     rows = cursor.fetchall()
     if rows and isinstance(rows[0], dict):  # psycopg dict_row
         return rows

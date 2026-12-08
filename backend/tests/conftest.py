@@ -1,5 +1,5 @@
-"""Shared fixtures. The SQLite DB is redirected to a temp file BEFORE any app import so that
-``backend/database/healthrisk.db`` (tracked in git) is never touched by the test suite."""
+"""Shared fixtures. The SQLite DB is redirected to a temp file BEFORE any app import so that the
+local ``backend/database/healthrisk.db`` (git-ignored; may hold real inputs) is never touched."""
 from __future__ import annotations
 
 import hashlib
@@ -15,6 +15,8 @@ if str(REPO_ROOT) not in sys.path:
 # Tests always use the temporary SQLite DB and never touch Neon: an EMPTY value is "set", so
 # load_dotenv() in backend/api/main.py (which never overrides existing variables) cannot inject the .env URL.
 os.environ["DATABASE_URL"] = ""
+# The suite posts hundreds of predictions; the per-client rate limit has its own tests.
+os.environ["PREDICT_RATE_LIMIT_PER_MINUTE"] = "0"
 
 import backend.database.database as _db  # noqa: E402  (must precede any app import)
 

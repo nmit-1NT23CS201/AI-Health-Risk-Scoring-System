@@ -1,3 +1,12 @@
+> [!WARNING]
+> **SUPERSEDED (pipeline re-run, 2026-12).** This hand-written report describes the PREVIOUS pipeline run. The
+> data pipeline and models were rebuilt after an audit (activity units PAD790U/PAD810U, ALQ121 77/99 codes,
+> diabetes/hypertension cohort restriction for label ascertainment, CV-only model-family selection, calibrator-matched
+> OOF threshold selection, SHAP background from the training split). Cohort sizes, splits, selected models,
+> thresholds and all metrics quoted below are no longer current. Current sources of truth:
+> `backend/ml/evaluation/stage_1f/stage_1f_results.json`, `STAGE_1F_CALIBRATION_THRESHOLD_REPORT.md`,
+> `backend/ml/evaluation/stage_1g/shap_global_values.csv`, and `docs/ml-pipeline-and-evaluation.md`.
+
 # STAGE 1D — Model Benchmarking & Honest Baseline Report
 
 > **Stage:** 1D — Supervised Model Benchmarking  

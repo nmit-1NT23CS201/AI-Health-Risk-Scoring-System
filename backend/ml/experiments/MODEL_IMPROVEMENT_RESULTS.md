@@ -1,3 +1,12 @@
+> [!WARNING]
+> **SUPERSEDED (pipeline re-run, 2026-12).** This hand-written report describes the PREVIOUS pipeline run. The
+> data pipeline and models were rebuilt after an audit (activity units PAD790U/PAD810U, ALQ121 77/99 codes,
+> diabetes/hypertension cohort restriction for label ascertainment, CV-only model-family selection, calibrator-matched
+> OOF threshold selection, SHAP background from the training split). Cohort sizes, splits, selected models,
+> thresholds and all metrics quoted below are no longer current. Current sources of truth:
+> `backend/ml/evaluation/stage_1f/stage_1f_results.json`, `STAGE_1F_CALIBRATION_THRESHOLD_REPORT.md`,
+> `backend/ml/evaluation/stage_1g/shap_global_values.csv`, and `docs/ml-pipeline-and-evaluation.md`.
+
 # Phase 2 — Controlled Experiments: Results and V2.1 Recommendation
 
 > **Bottom line:** none of the 30+ experimental variants delivered a reliable discrimination gain over the frozen V2 models, and **no configuration meets the V2.1 promotion criteria**. The one consistent, actionable finding is **operating-point related, not model related**. For CVD B and Diabetes B, thresholds re-selected by cross-validation recover the screening sensitivity that the single-split Stage 1F thresholds lost. Even that reproduces on test only for CVD B. The recommendation is **No-Go for a V2.1 model swap** in all six configurations. A separately reviewed **threshold recalibration** is the only candidate change, and only for CVD B (§7).
@@ -18,7 +27,7 @@
 | Uncertainty | Fold-paired Δ vs the frozen configuration re-run under the same protocol, with **Nadeau–Bengio corrected repeated-CV t intervals** (95%). `*` = interval excludes 0 |
 | Frozen baseline under CV | `C0_frozen_clone` = `sklearn.clone` of each frozen Stage 1F base estimator (identical hyperparameters) on the frozen feature list, run through the same Stage 1/2 protocol |
 | Final test | Run once, after all selection was finished, for one experimental candidate per config plus the two preventive variants. Stage 1F protocol: base refit on `train`, calibrator fit on `validation`, **threshold fixed from Stage 2 CV** (not re-tuned) |
-| Environment | Existing pinned `.venv` only (scikit-learn 1.9.0, xgboost 3.4.1). No LightGBM/CatBoost (Track C3 skipped as approved); `requirements.txt` untouched |
+| Environment | Existing pinned `venv` only (scikit-learn 1.9.0, xgboost 3.4.1). No LightGBM/CatBoost (Track C3 skipped as approved); `requirements.txt` untouched |
 
 **Leakage guard (verified).** `make_features()` calls `guard()` on every feature matrix. It asserts that no survey or target column is present and that no raw or derived feature draws on the disease's excluded columns (CVD: MCQ160B–F, DIQ050/070, BPQ101D; Diabetes: hba1c, fasting_glucose, DIQ010/050/070, BPQ101D; HTN: mean_sbp, mean_dbp, BPQ020, BPQ101D). Each derived feature is mapped to its sources: pulse pressure and MAP come from SBP/DBP and are therefore never built for HTN; the exam-missingness flag uses `mean_pulse`, not SBP, so it is valid for HTN. No glucose- or HbA1c-derived feature exists for Diabetes. The guard ran on every one of the ~2,500 fold fits without a failure.
 

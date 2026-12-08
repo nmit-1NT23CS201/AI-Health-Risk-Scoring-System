@@ -3,7 +3,7 @@
   "files": {
     "DEMO_L": {
       "file": "DEMO_L.xpt",
-      "path": "backend\\ml\\data\\raw\\nhanes_2021_2023\\DEMO_L.xpt",
+      "path": "backend/ml/data/raw/nhanes_2021_2023/DEMO_L.xpt",
       "exists": true,
       "purpose": "Demographics, SES, survey design weights",
       "population": "All interviewed (N~11933)",
@@ -32,7 +32,7 @@
     },
     "BMX_L": {
       "file": "BMX_L.xpt",
-      "path": "backend\\ml\\data\\raw\\nhanes_2021_2023\\BMX_L.xpt",
+      "path": "backend/ml/data/raw/nhanes_2021_2023/BMX_L.xpt",
       "exists": true,
       "purpose": "Anthropometrics (BMI, waist)",
       "population": "MEC examined (N~8860)",
@@ -51,7 +51,7 @@
     },
     "BPXO_L": {
       "file": "BPXO_L.xpt",
-      "path": "backend\\ml\\data\\raw\\nhanes_2021_2023\\BPXO_L.xpt",
+      "path": "backend/ml/data/raw/nhanes_2021_2023/BPXO_L.xpt",
       "exists": true,
       "purpose": "Blood pressure readings (3 oscillometric readings each)",
       "population": "MEC oscillometric exam (N~7801)",
@@ -77,7 +77,7 @@
     },
     "BPQ_L": {
       "file": "BPQ_L.xpt",
-      "path": "backend\\ml\\data\\raw\\nhanes_2021_2023\\BPQ_L.xpt",
+      "path": "backend/ml/data/raw/nhanes_2021_2023/BPQ_L.xpt",
       "exists": true,
       "purpose": "HTN model target component (BPQ020=diagnosed hypertension)",
       "population": "Interviewed adults (N~8501)",
@@ -95,7 +95,7 @@
     },
     "SMQ_L": {
       "file": "SMQ_L.xpt",
-      "path": "backend\\ml\\data\\raw\\nhanes_2021_2023\\SMQ_L.xpt",
+      "path": "backend/ml/data/raw/nhanes_2021_2023/SMQ_L.xpt",
       "exists": true,
       "purpose": "Smoking status (Mode A predictor)",
       "population": "Interviewed (N~9015)",
@@ -114,7 +114,7 @@
     },
     "ALQ_L": {
       "file": "ALQ_L.xpt",
-      "path": "backend\\ml\\data\\raw\\nhanes_2021_2023\\ALQ_L.xpt",
+      "path": "backend/ml/data/raw/nhanes_2021_2023/ALQ_L.xpt",
       "exists": true,
       "purpose": "Alcohol consumption (Mode A predictor)",
       "population": "Interviewed adults (N~6337)",
@@ -135,14 +135,16 @@
     },
     "PAQ_L": {
       "file": "PAQ_L.xpt",
-      "path": "backend\\ml\\data\\raw\\nhanes_2021_2023\\PAQ_L.xpt",
+      "path": "backend/ml/data/raw/nhanes_2021_2023/PAQ_L.xpt",
       "exists": true,
-      "purpose": "Physical activity (Mode A predictor)",
+      "purpose": "Physical activity (Mode A predictor). PAD790Q/PAD810Q are frequencies whose unit is given by PAD790U/PAD810U (D=per day, W=per week, M=per month, Y=per year)",
       "population": "Interviewed (N~8153)",
       "required_columns": [
         "SEQN",
         "PAD790Q",
+        "PAD790U",
         "PAD810Q",
+        "PAD810U",
         "PAD680"
       ],
       "missing_columns": [],
@@ -159,7 +161,7 @@
     },
     "DIQ_L": {
       "file": "DIQ_L.xpt",
-      "path": "backend\\ml\\data\\raw\\nhanes_2021_2023\\DIQ_L.xpt",
+      "path": "backend/ml/data/raw/nhanes_2021_2023/DIQ_L.xpt",
       "exists": true,
       "purpose": "Diabetes target components (DIQ010=diagnosis, DIQ050=insulin, DIQ070=pills)",
       "population": "All interviewed (N~11744)",
@@ -179,7 +181,7 @@
     },
     "MCQ_L": {
       "file": "MCQ_L.xpt",
-      "path": "backend\\ml\\data\\raw\\nhanes_2021_2023\\MCQ_L.xpt",
+      "path": "backend/ml/data/raw/nhanes_2021_2023/MCQ_L.xpt",
       "exists": true,
       "purpose": "CVD target components (hard CVD history MCQ160B-F)",
       "population": "All interviewed (N~11744)",
@@ -201,7 +203,7 @@
     },
     "GHB_L": {
       "file": "GHB_L.xpt",
-      "path": "backend\\ml\\data\\raw\\nhanes_2021_2023\\GHB_L.xpt",
+      "path": "backend/ml/data/raw/nhanes_2021_2023/GHB_L.xpt",
       "exists": true,
       "purpose": "HbA1c \u2014 Mode B predictor; PROHIBITED in DM model",
       "population": "Routine lab panel (N~7199)",
@@ -219,7 +221,7 @@
     },
     "GLU_L": {
       "file": "GLU_L.xpt",
-      "path": "backend\\ml\\data\\raw\\nhanes_2021_2023\\GLU_L.xpt",
+      "path": "backend/ml/data/raw/nhanes_2021_2023/GLU_L.xpt",
       "exists": true,
       "purpose": "Fasting glucose \u2014 Mode B predictor; PROHIBITED in DM model. WTSAF2YR=fasting weight",
       "population": "Fasting subsample (N~3996)",
@@ -240,7 +242,7 @@
     },
     "TCHOL_L": {
       "file": "TCHOL_L.xpt",
-      "path": "backend\\ml\\data\\raw\\nhanes_2021_2023\\TCHOL_L.xpt",
+      "path": "backend/ml/data/raw/nhanes_2021_2023/TCHOL_L.xpt",
       "exists": true,
       "purpose": "Total cholesterol \u2014 Mode B predictor",
       "population": "Routine lab panel (N~8068)",
@@ -258,7 +260,7 @@
     },
     "HDL_L": {
       "file": "HDL_L.xpt",
-      "path": "backend\\ml\\data\\raw\\nhanes_2021_2023\\HDL_L.xpt",
+      "path": "backend/ml/data/raw/nhanes_2021_2023/HDL_L.xpt",
       "exists": true,
       "purpose": "HDL cholesterol \u2014 Mode B predictor",
       "population": "Routine lab panel (N~8068)",
@@ -276,7 +278,7 @@
     },
     "TRIGLY_L": {
       "file": "TRIGLY_L.xpt",
-      "path": "backend\\ml\\data\\raw\\nhanes_2021_2023\\TRIGLY_L.xpt",
+      "path": "backend/ml/data/raw/nhanes_2021_2023/TRIGLY_L.xpt",
       "exists": true,
       "purpose": "Triglycerides and calculated LDL \u2014 Mode B predictor (fasting subsample)",
       "population": "Fasting subsample (N~3996)",
@@ -295,7 +297,7 @@
     },
     "BIOPRO_L": {
       "file": "BIOPRO_L.xpt",
-      "path": "backend\\ml\\data\\raw\\nhanes_2021_2023\\BIOPRO_L.xpt",
+      "path": "backend/ml/data/raw/nhanes_2021_2023/BIOPRO_L.xpt",
       "exists": true,
       "purpose": "Biochemistry profile: creatinine, BUN, uric acid, ALT, AST, albumin",
       "population": "Routine lab panel (N~7199)",
@@ -318,7 +320,7 @@
     },
     "CBC_L": {
       "file": "CBC_L.xpt",
-      "path": "backend\\ml\\data\\raw\\nhanes_2021_2023\\CBC_L.xpt",
+      "path": "backend/ml/data/raw/nhanes_2021_2023/CBC_L.xpt",
       "exists": true,
       "purpose": "Complete blood count: hemoglobin, WBC, platelets, RDW",
       "population": "CBC lab panel (N~8727)",

@@ -1,8 +1,11 @@
 """Model registry: loads the six calibrated artifacts described by stage_1f_results.json.
 
 Everything model-specific (features, order, thresholds, offline metrics) comes from that JSON.
-Hard assertion failures raise ``RegistryLoadError`` (V2 becomes unavailable; V1 is unaffected).
-Per-config SHAP problems are soft: predictions stay available, explanations are disabled.
+Hard assertion failures raise ``RegistryLoadError`` (the models become unavailable; history keeps
+working). Per-config SHAP problems are soft: predictions stay available, explanations are disabled.
+
+Integrity: every record must carry ``artifact_sha256``. The file's hash is checked BEFORE
+``joblib.load`` because unpickling executes code; a mismatching or unpinned artifact is never loaded.
 """
 from __future__ import annotations
 
@@ -10,6 +13,7 @@ import hashlib
 import json
 import logging
 import math
+import re
 import time
 from dataclasses import dataclass, field
 from pathlib import Path, PureWindowsPath
@@ -21,7 +25,7 @@ import pandas as pd
 
 from backend.api.v2 import config
 from backend.api.v2.errors import RegistryLoadError
-from backend.api.v2.explain import ConfigExplainer, load_htn_a_background
+from backend.api.v2.explain import ConfigExplainer, is_linear, load_shap_background
 from backend.api.v2.preprocessing import FEATURE_SPECS
 from backend.api.v2.schemas import ModeBInputs
 
@@ -131,6 +135,9 @@ def _check_record(rec: dict, reasons: list[str]) -> bool:
         fail(f"selected_calibration_method={rec.get('selected_calibration_method')!r}, expected 'sigmoid'")
     if not isinstance(rec.get("artifact_paths", {}).get("joblib"), str):
         fail("missing artifact_paths.joblib")
+    sha = rec.get("artifact_sha256")
+    if not (isinstance(sha, str) and re.fullmatch(r"[0-9a-f]{64}", sha)):
+        fail("missing or malformed artifact_sha256 (artifacts are never loaded without a pinned hash)")
     return ok
 
 
@@ -172,6 +179,9 @@ def load_registry(results_path: Path | None = None, backend_dir: Path | None = N
             reasons.append(f"{key}: artifact not found: {path}")
             continue
         sha = sha256_file(path)
+        if sha != rec["artifact_sha256"]:
+            reasons.append(f"{key}: artifact sha256 mismatch for {path.name}; refusing to deserialize")
+            continue
         try:
             model = joblib.load(path)
         except Exception as exc:
@@ -182,7 +192,7 @@ def load_registry(results_path: Path | None = None, backend_dir: Path | None = N
             reasons.extend(f"{key}: {p}" for p in problems)
             continue
 
-        explainer, expl_err = _build_explainer(model, features, key)
+        explainer, expl_err = _build_explainer(model, features, key, disease)
         bundles[(disease, mode)] = ModelBundle(
             config_key=key, disease=disease, mode=mode, model_name=rec["model_name"],
             features=tuple(features), threshold=float(rec["selected_threshold"]), model=model,
@@ -229,9 +239,11 @@ def _check_model(model, rec: dict, features: list[str]) -> list[str]:
     return p
 
 
-def _build_explainer(model, features: list[str], key: str) -> tuple[ConfigExplainer | None, str | None]:
+def _build_explainer(
+    model, features: list[str], key: str, disease: str
+) -> tuple[ConfigExplainer | None, str | None]:
     try:
-        bg = load_htn_a_background(features) if key == "hypertension_mode_a" else None
+        bg = load_shap_background(key, disease, features) if is_linear(model) else None
         explainer = ConfigExplainer(model, features, bg)
         x = pd.DataFrame([[np.nan] * len(features)], columns=features, dtype="float64")
         err = explainer.additivity_error(x)

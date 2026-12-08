@@ -24,6 +24,9 @@ def _rows(sql="SELECT * FROM v2_assessments ORDER BY id"):
         conn.close()
 
 
+DEFAULT_ID = "test-client-0"
+
+
 def _post(client, mode="A", inputs=A, headers=None, **kw):
     r = client.post("/v2/predict", json={"mode": mode, "inputs": inputs, "include_explanation": False, **kw},
                     headers=headers)
@@ -43,8 +46,11 @@ def _wipe():
 
 @pytest.fixture(autouse=True)
 def clean_history(client):
+    """Every request in this module carries a default client id unless a test overrides/removes it."""
     _wipe()
+    client.headers["X-Client-ID"] = DEFAULT_ID
     yield
+    client.headers.pop("X-Client-ID", None)
     _wipe()
 
 
@@ -165,6 +171,15 @@ def test_list_is_newest_first_grouped_and_paginated(client):
     assert [i["submission_id"] for i in p2["items"]] == ids[::-1][2:] and p2["next_before_id"] is None
 
 
+def test_no_next_page_when_total_is_a_multiple_of_the_limit(client):
+    ids = [_post(client)["submission_id"] for _ in range(4)]
+    p1 = client.get("/v2/history?limit=2").json()
+    p2 = client.get(f"/v2/history?limit=2&before_id={p1['next_before_id']}").json()
+    assert [i["submission_id"] for i in p2["items"]] == ids[::-1][2:]
+    assert p2["next_before_id"] is None  # previously reported "more" and led to an empty page
+    assert client.get("/v2/history?limit=4").json()["next_before_id"] is None
+
+
 @pytest.mark.parametrize("q", ["limit=0", "limit=101", "before_id=0", "limit=abc"])
 def test_list_query_validation(client, q):
     assert client.get(f"/v2/history?{q}").status_code == 422
@@ -208,7 +223,7 @@ def test_history_works_while_registry_is_unavailable(client, monkeypatch, tmp_pa
     monkeypatch.setenv("V2_RESULTS_JSON", str(tmp_path / "missing.json"))
     from backend.api.main import app
 
-    with TestClient(app) as c:
+    with TestClient(app, headers={"X-Client-ID": DEFAULT_ID}) as c:
         assert c.post("/v2/predict", json={"mode": "A", "inputs": A}).status_code == 503
         assert [i["submission_id"] for i in c.get("/v2/history").json()["items"]] == [sid]
         assert c.delete(f"/v2/history/{sid}").status_code == 200
@@ -292,18 +307,38 @@ B_ID = {"X-Client-ID": "client-b"}
 def test_clients_see_only_their_own_history(client):
     sid_a = _post(client, headers=A_ID, patient_name="Alice")["submission_id"]
     sid_b = _post(client, headers=B_ID, patient_name="Bob")["submission_id"]
-    sid_anon = _post(client)["submission_id"]  # no header -> "anonymous"
     a = [i["submission_id"] for i in client.get("/v2/history", headers=A_ID).json()["items"]]
     b = [i["submission_id"] for i in client.get("/v2/history", headers=B_ID).json()["items"]]
-    anon = [i["submission_id"] for i in client.get("/v2/history").json()["items"]]
-    assert a == [sid_a] and b == [sid_b] and anon == [sid_anon]
-    assert {r["client_id"] for r in _rows()} == {"client-a", "client-b", "anonymous"}
+    assert a == [sid_a] and b == [sid_b]
+    assert {r["client_id"] for r in _rows()} == {"client-a", "client-b"}
+
+
+def test_headerless_callers_share_no_bucket(client):
+    """No shared "anonymous" history: without a client id nothing is saved and history is refused."""
+    client.headers.pop("X-Client-ID")
+    body = _post(client, patient_name="Alice Secret")
+    assert body["history_saved"] is False and "X-Client-ID" in body["warnings"][0]
+    assert len(body["results"]) == 3  # the prediction itself still works
+    assert _rows() == []
+    for method, path in (("get", "/v2/history"), ("get", "/v2/history/x"), ("delete", "/v2/history/x"),
+                         ("delete", "/v2/history?confirm=true")):
+        assert getattr(client, method)(path).status_code == 400
+
+
+def test_legacy_anonymous_rows_are_not_served(client):
+    row = dict(submission_id="legacy", created_at="2026-01-01T00:00:00.000Z", disease="cvd", mode="A",
+               config_key="cvd_mode_a", inputs_json="{}", model_input_json="{}", probability=0.1, threshold=0.2,
+               predicted_positive=0, imputed_json="[]", model_version="v", artifact_sha256="x", schema_version=1)
+    db.save_v2_submission(db.DEFAULT_CLIENT_ID, [row])
+    client.headers.pop("X-Client-ID")
+    assert client.get("/v2/history/legacy").status_code == 400
+    assert client.get("/v2/history/legacy", headers=A_ID).status_code == 404
 
 
 def test_client_cannot_fetch_another_clients_submission(client):
     sid_b = _post(client, headers=B_ID)["submission_id"]
     assert client.get(f"/v2/history/{sid_b}", headers=A_ID).status_code == 404
-    assert client.get(f"/v2/history/{sid_b}").status_code == 404  # anonymous is just another client
+    assert client.get(f"/v2/history/{sid_b}").status_code == 404  # the default test client is another client
     assert client.get(f"/v2/history/{sid_b}", headers=B_ID).status_code == 200
 
 
@@ -335,12 +370,15 @@ def test_pagination_is_scoped_per_client(client):
     assert [i["submission_id"] for i in p2["items"]] == a_ids[::-1][2:]
 
 
-def test_client_id_trimmed_blank_means_anonymous_and_length_limit(client):
+def test_client_id_trimmed_blank_means_none_and_format_rules(client):
     _post(client, headers={"X-Client-ID": "  padded-id  "})
-    _post(client, headers={"X-Client-ID": "   "})
-    assert {r["client_id"] for r in _rows()} == {"padded-id", "anonymous"}
+    blank = _post(client, headers={"X-Client-ID": "   "})
+    assert blank["history_saved"] is False
+    assert {r["client_id"] for r in _rows()} == {"padded-id"}
     assert client.get("/v2/history", headers={"X-Client-ID": "x" * 128}).status_code == 200
-    assert client.get("/v2/history", headers={"X-Client-ID": "x" * 129}).status_code == 422
+    assert client.get("/v2/history", headers={"X-Client-ID": "3f2b8c1e-9d4a-4f6b-8a2e-1c5d7e9f0a3b"}).status_code == 200
+    for bad in ("x" * 129, "short", "has space inside", "semi;colon-id", "../../etc/passwd", "a'or'1'='1xx"):
+        assert client.get("/v2/history", headers={"X-Client-ID": bad}).status_code == 422, bad
 
 
 def test_client_id_never_leaks_into_responses(client):
