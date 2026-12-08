@@ -15,10 +15,19 @@ DEFAULT_RESULTS_JSON = BACKEND_DIR / "ml" / "evaluation" / "stage_1f" / "stage_1
 SPLITS_DIR = BACKEND_DIR / "ml" / "data" / "processed" / "nhanes_2021_2023" / "splits"
 ASSETS_DIR = Path(__file__).resolve().parent / "assets"
 
-# Persisted training-split SHAP background for Hypertension Mode A (LinearExplainer).
-HTN_A_BACKGROUND_FILE = ASSETS_DIR / "hypertension_mode_a_shap_background.parquet"
-HTN_A_BACKGROUND_SIZE = 200
-HTN_A_BACKGROUND_SEED = 42
+# Persisted training-split SHAP backgrounds, one per config whose base model is a
+# LogisticRegression (LinearExplainer needs a reference sample; tree explainers do not).
+# Built by ``python -m backend.api.v2.tools.build_shap_backgrounds``.
+SHAP_BACKGROUND_SIZE = 200
+SHAP_BACKGROUND_SEED = 42
+
+
+def shap_background_file(config_key: str) -> Path:
+    return ASSETS_DIR / f"{config_key}_shap_background.parquet"
+
+
+def split_file(disease: str) -> Path:
+    return SPLITS_DIR / f"{disease}_splits.csv"
 
 SURVEY_METADATA_COLUMNS = ("SEQN", "WTINT2YR", "WTMEC2YR", "WTSAF2YR", "SDMVSTRA", "SDMVPSU")
 
@@ -63,7 +72,7 @@ PROBABILITY_NOTE = (
 METRICS_CAVEATS = (
     "Offline research evaluation on the held-out NHANES test split; not a statement about any individual.",
     "Unweighted sample estimates (NHANES survey weights were not used).",
-    "The test split also informed model-family selection in Stages 1D-1E, so metrics may be slightly optimistic.",
+    "Model families and hyperparameters were chosen by cross-validation on train+validation only; the test split was evaluated once, after all models were locked.",
     "US cohort, no external validation; the CVD target is self-reported prior diagnosis, not incident risk.",
 )
 

@@ -5,7 +5,7 @@ Rows in the "test" split are dropped immediately after loading and never touched
 Nothing under backend/ml/data, scripts, evaluation, api or frontend is written.
 
 Usage (repo root):
-    .\\.venv\\Scripts\\python.exe backend/ml/experiments/scripts/diagnostics_phase1.py
+    venv\\Scripts\\python.exe backend/ml/experiments/scripts/diagnostics_phase1.py
 Writes backend/ml/experiments/results/phase1_diagnostics.json
 """
 from __future__ import annotations

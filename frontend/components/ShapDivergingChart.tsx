@@ -38,12 +38,14 @@ export default function ShapDivergingChart({
           <span className="r">raises model output →</span>
         </div>
       </div>
-      <div className="shap-rows" role="list">
+      <div className="shap-rows" role="list" aria-label="Contributing factors">
         {feats.map((f, i) => {
           const width = (Math.abs(f.shap_value) / maxAbs) * 50;
           const cls =
             f.direction === "raises_model_output" ? "raises" : f.direction === "lowers_model_output" ? "lowers" : "neutral";
           const text = valueText(f.feature, f.was_imputed, f.input_value);
+          const directionText =
+            cls === "raises" ? "raises model output" : cls === "lowers" ? "lowers model output" : "no clear effect on model output";
           return (
             <div
               className="shap-row"
@@ -54,8 +56,11 @@ export default function ShapDivergingChart({
               <div className="shap-name">
                 <div className="n">{f.label}</div>
                 <div className={`v${f.was_imputed ? " imputed" : ""}`}>{text}</div>
+                <span className="sr-only">
+                  {`: ${directionText}${Math.abs(f.shap_value) === maxAbs ? " (strongest influence in this chart)" : ""}`}
+                </span>
               </div>
-              <div className="shap-plot">
+              <div className="shap-plot" aria-hidden="true">
                 <div className="shap-center" />
                 <motion.div
                   className={`shap-bar ${cls}`}

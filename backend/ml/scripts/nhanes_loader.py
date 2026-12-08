@@ -35,8 +35,10 @@ log = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 # PROJECT PATHS  (all relative to workspace root for reproducibility)
 # ---------------------------------------------------------------------------
-RAW_DIR = Path("backend/ml/data/raw/nhanes_2021_2023")
-AUDIT_DIR = Path("backend/ml/data/interim/audit")
+# Anchored to the repository root via __file__ so the pipeline works from any cwd.
+REPO_ROOT = Path(__file__).resolve().parents[3]
+RAW_DIR = REPO_ROOT / "backend" / "ml" / "data" / "raw" / "nhanes_2021_2023"
+AUDIT_DIR = REPO_ROOT / "backend" / "ml" / "data" / "interim" / "audit"
 
 # ---------------------------------------------------------------------------
 # VARIABLE MANIFEST
@@ -89,9 +91,12 @@ VARIABLE_MANIFEST: dict[str, dict[str, Any]] = {
     },
     "PAQ_L": {
         "file": "PAQ_L.xpt",
-        "required": ["SEQN", "PAD790Q", "PAD810Q", "PAD680"],
+        "required": ["SEQN", "PAD790Q", "PAD790U", "PAD810Q", "PAD810U", "PAD680"],
         "population": "Interviewed (N~8153)",
-        "purpose": "Physical activity (Mode A predictor)",
+        "purpose": (
+            "Physical activity (Mode A predictor). PAD790Q/PAD810Q are frequencies whose unit is "
+            "given by PAD790U/PAD810U (D=per day, W=per week, M=per month, Y=per year)"
+        ),
     },
     "DIQ_L": {
         "file": "DIQ_L.xpt",
@@ -196,7 +201,7 @@ def load_raw_component(
         )
 
     log.info("Loading %s from %s ...", key, fpath)
-    df = pd.read_sas(str(fpath), format="xport")
+    df = pd.read_sas(str(fpath), format="xport", encoding="ISO-8859-1")
 
     # Verify all required columns exist
     missing_cols = [c for c in spec["required"] if c not in df.columns]
@@ -242,7 +247,7 @@ def validate_all_files(
         fpath = raw_dir / spec["file"]
         entry: dict[str, Any] = {
             "file": spec["file"],
-            "path": str(fpath),
+            "path": fpath.relative_to(REPO_ROOT).as_posix() if fpath.is_relative_to(REPO_ROOT) else str(fpath),
             "exists": fpath.exists(),
             "purpose": spec["purpose"],
             "population": spec["population"],
@@ -265,7 +270,7 @@ def validate_all_files(
             continue
 
         try:
-            df = pd.read_sas(str(fpath), format="xport")
+            df = pd.read_sas(str(fpath), format="xport", encoding="ISO-8859-1")
             entry["rows"] = int(len(df))
             entry["cols_in_file"] = int(len(df.columns))
 

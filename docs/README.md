@@ -14,6 +14,9 @@ AI-Based Health Risk Scoring System for Preventive Healthcare.
 | [explainability-shap.md](explainability-shap.md) | SHAP methodology, interpretation rules, per-request SHAP plan |
 | [api-and-database.md](api-and-database.md) | FastAPI application, /v2 endpoints, encoding contract, SQLite schema, tests, what was retired from V1 |
 | [frontend.md](frontend.md) | Next.js interface: structure, API usage, views, design system, invariants |
+| [wearable-data.md](wearable-data.md) | Simulated smartwatch CSV export, `/v2/wearable/summary` derivation rules, import UI, limitations |
+| [deployment.md](deployment.md) | Deploying Hale: Vercel (website), Render (API, `render.yaml`), Neon (history), env vars, checklist |
+| [synthetic-data.md](synthetic-data.md) | Synthetic NHANES dataset: method, structure parity, fidelity / utility / privacy results, regeneration |
 
 ## Status labels used in these docs
 

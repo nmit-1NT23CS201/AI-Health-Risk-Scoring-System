@@ -7,8 +7,6 @@ __pycache__/
 .venv/
 venv/
 ENV/
-.env
-*/.env
 
 # Jupyter
 .ipynb_checkpoints/
@@ -51,3 +49,6 @@ Thumbs.db
 .env
 .env.*
 !.env.example
+
+# Vercel CLI project link
+.vercel/

@@ -85,67 +85,62 @@ def test_imputed_inputs_are_flagged_and_missing_heavy_rows_explain(registry):
     assert all(f.was_imputed for f in e.top_features if f.feature not in ("age", "gender", "bmi"))
 
 
-# --------------------------------------------------- Hypertension Mode A LinearExplainer
-def _htn_a_parts(registry):
-    b = _bundle(registry, "hypertension_mode_a")
-    est = explain.unwrap_base_estimator(b.model)
-    pre, clf = explain.split_pipeline(est)
+# --------------------------------------------------- LinearExplainer configs (training backgrounds)
+def _linear_keys():
+    from backend.api.v2.registry import load_registry
+
+    reg = load_registry(config.DEFAULT_RESULTS_JSON)
+    return [b.config_key for b in reg.all() if explain.is_linear(b.model)]
+
+
+def _parts(registry, key):
+    b = _bundle(registry, key)
+    pre, clf = explain.split_pipeline(explain.unwrap_base_estimator(b.model))
     return b, pre, clf
 
 
-def test_htn_a_background_asset_is_training_split_only(registry):
-    b = _bundle(registry, "hypertension_mode_a")
-    bg = pd.read_parquet(config.HTN_A_BACKGROUND_FILE)
-    sp = pd.read_csv(config.SPLITS_DIR / "hypertension_splits.csv")
-    assert len(bg) == config.HTN_A_BACKGROUND_SIZE and bg["SEQN"].is_unique
+def test_background_assets_exist_exactly_for_linear_configs(registry):
+    linear = {b.config_key for b in registry.all() if explain.is_linear(b.model)}
+    present = {p.name.removesuffix("_shap_background.parquet") for p in config.ASSETS_DIR.glob("*_shap_background.parquet")}
+    assert present == linear  # no stale backgrounds for configs that are no longer linear
+
+
+@pytest.mark.parametrize("key", _linear_keys())
+def test_background_asset_is_training_split_only(registry, key):
+    b = _bundle(registry, key)
+    bg = pd.read_parquet(config.shap_background_file(key))
+    sp = pd.read_csv(config.split_file(b.disease))
+    assert len(bg) == config.SHAP_BACKGROUND_SIZE and bg["SEQN"].is_unique
     assert set(sp.loc[sp["SEQN"].isin(bg["SEQN"]), "split"]) == {"train"}
     assert not set(bg["SEQN"]) & set(sp.loc[sp["split"] == "test", "SEQN"])
     assert list(bg.columns) == ["SEQN", *b.features]
-    # reproducible from the frozen data with seed 42
-    df = pd.read_parquet(PROCESSED / "nhanes_hypertension_mode_a.parquet").dropna(subset=["target_hypertension"])
+    # reproducible from the processed data with the configured seed
+    df = pd.read_parquet(PROCESSED / f"nhanes_{key}.parquet").dropna(subset=[f"target_{b.disease}"])
     train = df[df["SEQN"].isin(set(sp.loc[sp["split"] == "train", "SEQN"]))]
-    again = train.sample(n=config.HTN_A_BACKGROUND_SIZE, random_state=config.HTN_A_BACKGROUND_SEED)
+    again = train.sample(n=config.SHAP_BACKGROUND_SIZE, random_state=config.SHAP_BACKGROUND_SEED)
     assert list(again["SEQN"]) == list(bg["SEQN"])
 
 
-def test_htn_a_loader_rejects_test_rows(registry, monkeypatch, tmp_path):
-    b = _bundle(registry, "hypertension_mode_a")
-    test_df = load_split_frame("hypertension_mode_a", "test").head(config.HTN_A_BACKGROUND_SIZE)
-    bad = test_df[["SEQN", *b.features]]
-    p = tmp_path / "bg.parquet"
-    bad.to_parquet(p)
-    monkeypatch.setattr(config, "HTN_A_BACKGROUND_FILE", p)
+@pytest.mark.parametrize("key", _linear_keys())
+def test_background_loader_rejects_test_rows(registry, monkeypatch, tmp_path, key):
+    b = _bundle(registry, key)
+    test_df = load_split_frame(key, "test").head(config.SHAP_BACKGROUND_SIZE)
+    p = tmp_path / f"{key}_shap_background.parquet"
+    test_df[["SEQN", *b.features]].to_parquet(p)
+    monkeypatch.setattr(config, "ASSETS_DIR", tmp_path)
     with pytest.raises(ValueError, match="training split"):
-        explain.load_htn_a_background(list(b.features))
+        explain.load_shap_background(key, b.disease, list(b.features))
 
 
-def test_htn_a_zero_background_premise_vs_training_background(registry, record_property):
-    """Plan premise: scaler fit on train => scaled train mean 0 => zero background == population mean.
-    Verified against the real 200-row training background: the premise holds for the *population*,
-    but a 200-row sample's mean differs, so production uses the persisted sample (asset)."""
-    b, pre, clf = _htn_a_parts(registry)
-    train = load_split_frame("hypertension_mode_a", "train")
-    x_train = pre.transform(train[list(b.features)])
-    mean_abs = float(np.abs(x_train.mean(axis=0)).max())
-    assert mean_abs < 1e-9  # premise: scaled training mean is zero
-
-    bg_raw = explain.load_htn_a_background(list(b.features))
-    bg = pre.transform(bg_raw)
-    test_rows = sample_rows("hypertension_mode_a", n=50)
-    x = pre.transform(test_rows[list(b.features)])
-
-    zero_vals = np.asarray(shap.LinearExplainer(clf, shap.maskers.Independent(np.zeros((1, bg.shape[1])), max_samples=1)).shap_values(x))
+@pytest.mark.parametrize("key", _linear_keys())
+def test_linear_shap_matches_closed_form_with_training_background(registry, key):
+    """LinearExplainer with an Independent masker equals coef * (x - mean(background)) in scaled space."""
+    b, pre, clf = _parts(registry, key)
+    bg = pre.transform(explain.load_shap_background(key, b.disease, list(b.features)))
+    x = pre.transform(sample_rows(key, n=50)[list(b.features)])
     asset_vals = np.asarray(b.explainer._explainer.shap_values(x))
-    deviation = float(np.abs(zero_vals - asset_vals).max())
-    record_property("htn_a_zero_vs_asset_max_abs_diff", deviation)
-    record_property("htn_a_bg_scaled_mean_max_abs", float(np.abs(bg.mean(axis=0)).max()))
-    print(f"\nHTN-A zero-background vs 200-row training background: max |diff| = {deviation:.4e} "
-          f"(1e-6 threshold {'MET' if deviation <= 1e-6 else 'NOT MET -> persisted asset used'}); "
-          f"scaled train mean max = {mean_abs:.2e}; 200-row bg mean max = {np.abs(bg.mean(axis=0)).max():.3f}")
-    # The persisted-asset path is what production uses; it must equal the closed form with the bg mean.
     closed = clf.coef_[0] * (x - bg.mean(axis=0))
     assert np.abs(closed - asset_vals).max() <= 1e-6
-    assert deviation > 1e-6, "premise now holds within 1e-6: asset could be dropped"  # documents the finding
 
 
 # ----------------------------------------------------------------------- engineering

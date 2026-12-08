@@ -1,0 +1,843 @@
+{
+  "structure": {
+    "merged": true,
+    "nhanes_cvd_mode_a.parquet": true,
+    "nhanes_cvd_mode_b.parquet": true,
+    "cvd_splits.csv": true,
+    "nhanes_diabetes_mode_a.parquet": true,
+    "nhanes_diabetes_mode_b.parquet": true,
+    "diabetes_splits.csv": true,
+    "nhanes_hypertension_mode_a.parquet": true,
+    "nhanes_hypertension_mode_b.parquet": true,
+    "hypertension_splits.csv": true,
+    "all_match": true
+  },
+  "prevalence": {
+    "cvd": {
+      "real_rows": 7807,
+      "synthetic_rows": 7809,
+      "real_prevalence_pct": 12.58,
+      "synthetic_prevalence_pct": 13.22,
+      "by_age_pct": {
+        "real": {
+          "20-39": 1.5,
+          "40-59": 7.4,
+          "60-80": 22.4
+        },
+        "synthetic": {
+          "20-39": 2.8,
+          "40-59": 8.8,
+          "60-80": 22.3
+        }
+      }
+    },
+    "diabetes": {
+      "real_rows": 5769,
+      "synthetic_rows": 5796,
+      "real_prevalence_pct": 19.15,
+      "synthetic_prevalence_pct": 20.26,
+      "by_age_pct": {
+        "real": {
+          "20-39": 4.6,
+          "40-59": 18.5,
+          "60-80": 27.6
+        },
+        "synthetic": {
+          "20-39": 4.3,
+          "40-59": 20.6,
+          "60-80": 29.1
+        }
+      }
+    },
+    "hypertension": {
+      "real_rows": 5863,
+      "synthetic_rows": 5887,
+      "real_prevalence_pct": 44.65,
+      "synthetic_prevalence_pct": 45.42,
+      "by_age_pct": {
+        "real": {
+          "20-39": 14.9,
+          "40-59": 41.0,
+          "60-80": 63.4
+        },
+        "synthetic": {
+          "20-39": 16.3,
+          "40-59": 42.2,
+          "60-80": 64.1
+        }
+      }
+    }
+  },
+  "univariate": [
+    {
+      "column": "age",
+      "real_missing_pct": 0.0,
+      "synthetic_missing_pct": 0.0,
+      "kind": "continuous",
+      "real_mean": 53.628,
+      "synthetic_mean": 53.458,
+      "real_sd": 17.527,
+      "synthetic_sd": 17.396,
+      "ks": 0.0106
+    },
+    {
+      "column": "gender",
+      "real_missing_pct": 0.0,
+      "synthetic_missing_pct": 0.0,
+      "kind": "categorical",
+      "tvd": 0.0077
+    },
+    {
+      "column": "education_level",
+      "real_missing_pct": 0.3,
+      "synthetic_missing_pct": 0.3,
+      "kind": "categorical",
+      "tvd": 0.007
+    },
+    {
+      "column": "poverty_income_ratio",
+      "real_missing_pct": 16.9,
+      "synthetic_missing_pct": 16.4,
+      "kind": "continuous",
+      "real_mean": 2.901,
+      "synthetic_mean": 2.905,
+      "real_sd": 1.66,
+      "synthetic_sd": 1.722,
+      "ks": 0.0388
+    },
+    {
+      "column": "WTINT2YR",
+      "real_missing_pct": 0.0,
+      "synthetic_missing_pct": 0.0,
+      "kind": "continuous",
+      "real_mean": 31381.889,
+      "synthetic_mean": 31517.496,
+      "real_sd": 21793.15,
+      "synthetic_sd": 22890.037,
+      "ks": 0.0289
+    },
+    {
+      "column": "WTMEC2YR",
+      "real_missing_pct": 0.0,
+      "synthetic_missing_pct": 0.0,
+      "kind": "continuous",
+      "real_mean": 31381.889,
+      "synthetic_mean": 31704.442,
+      "real_sd": 30831.754,
+      "synthetic_sd": 31971.594,
+      "ks": 0.0242
+    },
+    {
+      "column": "SDMVSTRA",
+      "real_missing_pct": 0.0,
+      "synthetic_missing_pct": 0.0,
+      "kind": "categorical",
+      "tvd": 0.0219
+    },
+    {
+      "column": "SDMVPSU",
+      "real_missing_pct": 0.0,
+      "synthetic_missing_pct": 0.0,
+      "kind": "categorical",
+      "tvd": 0.0059
+    },
+    {
+      "column": "bmi",
+      "real_missing_pct": 23.5,
+      "synthetic_missing_pct": 22.8,
+      "kind": "continuous",
+      "real_mean": 29.827,
+      "synthetic_mean": 29.951,
+      "real_sd": 7.359,
+      "synthetic_sd": 7.927,
+      "ks": 0.0249
+    },
+    {
+      "column": "waist_circumference",
+      "real_missing_pct": 26.2,
+      "synthetic_missing_pct": 26.3,
+      "kind": "continuous",
+      "real_mean": 101.088,
+      "synthetic_mean": 101.357,
+      "real_sd": 16.898,
+      "synthetic_sd": 18.078,
+      "ks": 0.0203
+    },
+    {
+      "column": "BPXOSY1",
+      "real_missing_pct": 24.9,
+      "synthetic_missing_pct": 24.7,
+      "kind": "continuous",
+      "real_mean": 123.074,
+      "synthetic_mean": 123.511,
+      "real_sd": 18.539,
+      "synthetic_sd": 19.534,
+      "ks": 0.0266
+    },
+    {
+      "column": "BPXOSY2",
+      "real_missing_pct": 25.0,
+      "synthetic_missing_pct": 24.8,
+      "kind": "continuous",
+      "real_mean": 122.936,
+      "synthetic_mean": 123.447,
+      "real_sd": 18.481,
+      "synthetic_sd": 19.443,
+      "ks": 0.0208
+    },
+    {
+      "column": "BPXOSY3",
+      "real_missing_pct": 25.2,
+      "synthetic_missing_pct": 25.2,
+      "kind": "continuous",
+      "real_mean": 122.728,
+      "synthetic_mean": 123.085,
+      "real_sd": 18.378,
+      "synthetic_sd": 19.081,
+      "ks": 0.0214
+    },
+    {
+      "column": "BPXODI1",
+      "real_missing_pct": 24.9,
+      "synthetic_missing_pct": 24.7,
+      "kind": "continuous",
+      "real_mean": 75.307,
+      "synthetic_mean": 75.441,
+      "real_sd": 11.375,
+      "synthetic_sd": 11.59,
+      "ks": 0.0141
+    },
+    {
+      "column": "BPXODI2",
+      "real_missing_pct": 25.0,
+      "synthetic_missing_pct": 24.8,
+      "kind": "continuous",
+      "real_mean": 74.633,
+      "synthetic_mean": 74.694,
+      "real_sd": 11.303,
+      "synthetic_sd": 11.528,
+      "ks": 0.0131
+    },
+    {
+      "column": "BPXODI3",
+      "real_missing_pct": 25.2,
+      "synthetic_missing_pct": 25.2,
+      "kind": "continuous",
+      "real_mean": 74.265,
+      "synthetic_mean": 74.292,
+      "real_sd": 11.208,
+      "synthetic_sd": 11.276,
+      "ks": 0.0069
+    },
+    {
+      "column": "bpxopls1",
+      "real_missing_pct": 24.9,
+      "synthetic_missing_pct": 24.7,
+      "kind": "continuous",
+      "real_mean": 70.994,
+      "synthetic_mean": 71.185,
+      "real_sd": 12.315,
+      "synthetic_sd": 12.592,
+      "ks": 0.0318
+    },
+    {
+      "column": "bpxopls2",
+      "real_missing_pct": 25.0,
+      "synthetic_missing_pct": 24.8,
+      "kind": "continuous",
+      "real_mean": 71.56,
+      "synthetic_mean": 71.812,
+      "real_sd": 12.333,
+      "synthetic_sd": 12.572,
+      "ks": 0.0268
+    },
+    {
+      "column": "bpxopls3",
+      "real_missing_pct": 25.2,
+      "synthetic_missing_pct": 25.2,
+      "kind": "continuous",
+      "real_mean": 71.958,
+      "synthetic_mean": 72.203,
+      "real_sd": 12.339,
+      "synthetic_sd": 12.545,
+      "ks": 0.0211
+    },
+    {
+      "column": "BPQ020",
+      "real_missing_pct": 0.2,
+      "synthetic_missing_pct": 0.2,
+      "kind": "categorical",
+      "tvd": 0.0061
+    },
+    {
+      "column": "SMQ020",
+      "real_missing_pct": 0.4,
+      "synthetic_missing_pct": 0.3,
+      "kind": "categorical",
+      "tvd": 0.007
+    },
+    {
+      "column": "SMQ040",
+      "real_missing_pct": 58.6,
+      "synthetic_missing_pct": 59.2,
+      "kind": "categorical",
+      "tvd": 0.0063
+    },
+    {
+      "column": "ALQ111",
+      "real_missing_pct": 33.0,
+      "synthetic_missing_pct": 33.5,
+      "kind": "categorical",
+      "tvd": 0.0074
+    },
+    {
+      "column": "ALQ121",
+      "real_missing_pct": 38.9,
+      "synthetic_missing_pct": 39.6,
+      "kind": "categorical",
+      "tvd": 0.0143
+    },
+    {
+      "column": "PAD790Q",
+      "real_missing_pct": 0.8,
+      "synthetic_missing_pct": 0.7,
+      "kind": "continuous",
+      "real_mean": 2.646,
+      "synthetic_mean": 2.648,
+      "real_sd": 3.525,
+      "synthetic_sd": 3.94,
+      "ks": 0.005
+    },
+    {
+      "column": "PAD790U",
+      "real_missing_pct": 0.0,
+      "synthetic_missing_pct": 0.0,
+      "kind": "categorical",
+      "tvd": 0.0036
+    },
+    {
+      "column": "PAD810Q",
+      "real_missing_pct": 0.6,
+      "synthetic_missing_pct": 0.7,
+      "kind": "continuous",
+      "real_mean": 1.145,
+      "synthetic_mean": 1.088,
+      "real_sd": 3.202,
+      "synthetic_sd": 1.973,
+      "ks": 0.0056
+    },
+    {
+      "column": "PAD810U",
+      "real_missing_pct": 0.0,
+      "synthetic_missing_pct": 0.0,
+      "kind": "categorical",
+      "tvd": 0.0086
+    },
+    {
+      "column": "sedentary_minutes",
+      "real_missing_pct": 1.1,
+      "synthetic_missing_pct": 1.1,
+      "kind": "continuous",
+      "real_mean": 361.903,
+      "synthetic_mean": 359.737,
+      "real_sd": 211.488,
+      "synthetic_sd": 212.511,
+      "ks": 0.0101
+    },
+    {
+      "column": "DIQ010",
+      "real_missing_pct": 0.0,
+      "synthetic_missing_pct": 0.0,
+      "kind": "categorical",
+      "tvd": 0.0024
+    },
+    {
+      "column": "DIQ050",
+      "real_missing_pct": 86.3,
+      "synthetic_missing_pct": 86.4,
+      "kind": "categorical",
+      "tvd": 0.002
+    },
+    {
+      "column": "DIQ070",
+      "real_missing_pct": 71.7,
+      "synthetic_missing_pct": 71.4,
+      "kind": "categorical",
+      "tvd": 0.0028
+    },
+    {
+      "column": "MCQ160B",
+      "real_missing_pct": 0.2,
+      "synthetic_missing_pct": 0.2,
+      "kind": "categorical",
+      "tvd": 0.0006
+    },
+    {
+      "column": "MCQ160C",
+      "real_missing_pct": 0.5,
+      "synthetic_missing_pct": 0.7,
+      "kind": "categorical",
+      "tvd": 0.0027
+    },
+    {
+      "column": "MCQ160D",
+      "real_missing_pct": 0.3,
+      "synthetic_missing_pct": 0.4,
+      "kind": "categorical",
+      "tvd": 0.0069
+    },
+    {
+      "column": "MCQ160E",
+      "real_missing_pct": 0.2,
+      "synthetic_missing_pct": 0.3,
+      "kind": "categorical",
+      "tvd": 0.0028
+    },
+    {
+      "column": "MCQ160F",
+      "real_missing_pct": 0.3,
+      "synthetic_missing_pct": 0.4,
+      "kind": "categorical",
+      "tvd": 0.0063
+    },
+    {
+      "column": "hba1c",
+      "real_missing_pct": 26.1,
+      "synthetic_missing_pct": 25.8,
+      "kind": "continuous",
+      "real_mean": 5.788,
+      "synthetic_mean": 5.767,
+      "real_sd": 1.112,
+      "synthetic_sd": 1.059,
+      "ks": 0.0142
+    },
+    {
+      "column": "fasting_glucose",
+      "real_missing_pct": 58.9,
+      "synthetic_missing_pct": 58.7,
+      "kind": "continuous",
+      "real_mean": 109.768,
+      "synthetic_mean": 109.263,
+      "real_sd": 34.218,
+      "synthetic_sd": 34.773,
+      "ks": 0.0209
+    },
+    {
+      "column": "WTSAF2YR",
+      "real_missing_pct": 56.1,
+      "synthetic_missing_pct": 55.7,
+      "kind": "continuous",
+      "real_mean": 71589.973,
+      "synthetic_mean": 70883.388,
+      "real_sd": 65300.234,
+      "synthetic_sd": 66647.712,
+      "ks": 0.0327
+    },
+    {
+      "column": "total_cholesterol",
+      "real_missing_pct": 29.6,
+      "synthetic_missing_pct": 29.6,
+      "kind": "continuous",
+      "real_mean": 188.076,
+      "synthetic_mean": 188.794,
+      "real_sd": 42.696,
+      "synthetic_sd": 45.88,
+      "ks": 0.0153
+    },
+    {
+      "column": "hdl_cholesterol",
+      "real_missing_pct": 29.6,
+      "synthetic_missing_pct": 29.6,
+      "kind": "continuous",
+      "real_mean": 54.516,
+      "synthetic_mean": 54.851,
+      "real_sd": 14.796,
+      "synthetic_sd": 15.503,
+      "ks": 0.0185
+    },
+    {
+      "column": "triglycerides",
+      "real_missing_pct": 60.6,
+      "synthetic_missing_pct": 60.6,
+      "kind": "continuous",
+      "real_mean": 120.649,
+      "synthetic_mean": 124.49,
+      "real_sd": 87.576,
+      "synthetic_sd": 92.835,
+      "ks": 0.0324
+    },
+    {
+      "column": "ldl_cholesterol",
+      "real_missing_pct": 61.0,
+      "synthetic_missing_pct": 61.3,
+      "kind": "continuous",
+      "real_mean": 108.606,
+      "synthetic_mean": 109.119,
+      "real_sd": 36.787,
+      "synthetic_sd": 40.089,
+      "ks": 0.0185
+    },
+    {
+      "column": "serum_creatinine",
+      "real_missing_pct": 30.3,
+      "synthetic_missing_pct": 30.2,
+      "kind": "continuous",
+      "real_mean": 0.897,
+      "synthetic_mean": 0.894,
+      "real_sd": 0.405,
+      "synthetic_sd": 0.44,
+      "ks": 0.0296
+    },
+    {
+      "column": "blood_urea_nitrogen",
+      "real_missing_pct": 30.3,
+      "synthetic_missing_pct": 30.2,
+      "kind": "continuous",
+      "real_mean": 15.181,
+      "synthetic_mean": 15.051,
+      "real_sd": 5.892,
+      "synthetic_sd": 5.861,
+      "ks": 0.0188
+    },
+    {
+      "column": "serum_uric_acid",
+      "real_missing_pct": 30.3,
+      "synthetic_missing_pct": 30.1,
+      "kind": "continuous",
+      "real_mean": 5.163,
+      "synthetic_mean": 5.162,
+      "real_sd": 1.419,
+      "synthetic_sd": 1.435,
+      "ks": 0.0238
+    },
+    {
+      "column": "alt_enzyme",
+      "real_missing_pct": 30.4,
+      "synthetic_missing_pct": 30.3,
+      "kind": "continuous",
+      "real_mean": 21.779,
+      "synthetic_mean": 22.44,
+      "real_sd": 16.443,
+      "synthetic_sd": 19.617,
+      "ks": 0.0209
+    },
+    {
+      "column": "ast_enzyme",
+      "real_missing_pct": 30.5,
+      "synthetic_missing_pct": 30.5,
+      "kind": "continuous",
+      "real_mean": 22.492,
+      "synthetic_mean": 22.993,
+      "real_sd": 13.042,
+      "synthetic_sd": 15.368,
+      "ks": 0.0116
+    },
+    {
+      "column": "serum_albumin",
+      "real_missing_pct": 29.9,
+      "synthetic_missing_pct": 29.9,
+      "kind": "continuous",
+      "real_mean": 4.066,
+      "synthetic_mean": 4.063,
+      "real_sd": 0.351,
+      "synthetic_sd": 0.35,
+      "ks": 0.01
+    },
+    {
+      "column": "hemoglobin",
+      "real_missing_pct": 26.1,
+      "synthetic_missing_pct": 25.8,
+      "kind": "continuous",
+      "real_mean": 13.88,
+      "synthetic_mean": 13.864,
+      "real_sd": 1.483,
+      "synthetic_sd": 1.512,
+      "ks": 0.0265
+    },
+    {
+      "column": "wbc_count",
+      "real_missing_pct": 26.1,
+      "synthetic_missing_pct": 25.8,
+      "kind": "continuous",
+      "real_mean": 6.912,
+      "synthetic_mean": 6.927,
+      "real_sd": 2.033,
+      "synthetic_sd": 2.144,
+      "ks": 0.0393
+    },
+    {
+      "column": "platelet_count",
+      "real_missing_pct": 26.1,
+      "synthetic_missing_pct": 25.8,
+      "kind": "continuous",
+      "real_mean": 255.45,
+      "synthetic_mean": 257.148,
+      "real_sd": 68.295,
+      "synthetic_sd": 72.075,
+      "ks": 0.021
+    },
+    {
+      "column": "rdw",
+      "real_missing_pct": 26.1,
+      "synthetic_missing_pct": 25.8,
+      "kind": "continuous",
+      "real_mean": 13.87,
+      "synthetic_mean": 13.909,
+      "real_sd": 1.37,
+      "synthetic_sd": 1.454,
+      "ks": 0.0182
+    },
+    {
+      "column": "mean_sbp",
+      "real_missing_pct": 24.9,
+      "synthetic_missing_pct": 24.6,
+      "kind": "continuous",
+      "real_mean": 122.93,
+      "synthetic_mean": 123.411,
+      "real_sd": 18.081,
+      "synthetic_sd": 19.02,
+      "ks": 0.0191
+    },
+    {
+      "column": "mean_dbp",
+      "real_missing_pct": 24.9,
+      "synthetic_missing_pct": 24.6,
+      "kind": "continuous",
+      "real_mean": 74.737,
+      "synthetic_mean": 74.831,
+      "real_sd": 10.998,
+      "synthetic_sd": 11.162,
+      "ks": 0.0095
+    },
+    {
+      "column": "mean_pulse",
+      "real_missing_pct": 24.9,
+      "synthetic_missing_pct": 24.6,
+      "kind": "continuous",
+      "real_mean": 71.505,
+      "synthetic_mean": 71.714,
+      "real_sd": 12.152,
+      "synthetic_sd": 12.387,
+      "ks": 0.0244
+    },
+    {
+      "column": "smoking_status",
+      "real_missing_pct": 0.4,
+      "synthetic_missing_pct": 0.3,
+      "kind": "categorical",
+      "tvd": 0.007
+    },
+    {
+      "column": "alcohol_frequency",
+      "real_missing_pct": 33.1,
+      "synthetic_missing_pct": 33.6,
+      "kind": "categorical",
+      "tvd": 0.0092
+    },
+    {
+      "column": "moderate_times_per_week",
+      "real_missing_pct": 0.8,
+      "synthetic_missing_pct": 0.7,
+      "kind": "continuous",
+      "real_mean": 3.735,
+      "synthetic_mean": 3.772,
+      "real_sd": 6.074,
+      "synthetic_sd": 6.277,
+      "ks": 0.006
+    },
+    {
+      "column": "vigorous_times_per_week",
+      "real_missing_pct": 0.6,
+      "synthetic_missing_pct": 0.7,
+      "kind": "continuous",
+      "real_mean": 1.218,
+      "synthetic_mean": 1.178,
+      "real_sd": 3.994,
+      "synthetic_sd": 3.453,
+      "ks": 0.0106
+    },
+    {
+      "column": "physical_activity_level",
+      "real_missing_pct": 0.8,
+      "synthetic_missing_pct": 0.7,
+      "kind": "categorical",
+      "tvd": 0.0051
+    },
+    {
+      "column": "asian_obesity_flag",
+      "real_missing_pct": 23.5,
+      "synthetic_missing_pct": 22.8,
+      "kind": "categorical",
+      "tvd": 0.0079
+    },
+    {
+      "column": "south_asian_waist_flag",
+      "real_missing_pct": 26.2,
+      "synthetic_missing_pct": 26.3,
+      "kind": "categorical",
+      "tvd": 0.0091
+    }
+  ],
+  "correlation": {
+    "mean_abs_diff": 0.0254,
+    "median_abs_diff": 0.0207,
+    "share_pairs_within_0_1": 0.9745,
+    "largest_differences": [
+      {
+        "pair": "DIQ050 ~ serum_albumin",
+        "real": 0.222,
+        "synthetic": 0.077
+      },
+      {
+        "pair": "alcohol_frequency ~ hdl_cholesterol",
+        "real": 0.108,
+        "synthetic": -0.026
+      },
+      {
+        "pair": "DIQ070 ~ waist_circumference",
+        "real": -0.134,
+        "synthetic": -0.002
+      },
+      {
+        "pair": "DIQ050 ~ serum_creatinine",
+        "real": -0.084,
+        "synthetic": 0.033
+      }
+    ],
+    "key_pairs": [
+      {
+        "pair": "age ~ mean_sbp",
+        "real": 0.391,
+        "synthetic": 0.371
+      },
+      {
+        "pair": "bmi ~ waist_circumference",
+        "real": 0.899,
+        "synthetic": 0.897
+      },
+      {
+        "pair": "hba1c ~ fasting_glucose",
+        "real": 0.582,
+        "synthetic": 0.59
+      },
+      {
+        "pair": "total_cholesterol ~ ldl_cholesterol",
+        "real": 0.93,
+        "synthetic": 0.926
+      },
+      {
+        "pair": "BPXOSY1 ~ BPXOSY2",
+        "real": 0.922,
+        "synthetic": 0.918
+      },
+      {
+        "pair": "age ~ hba1c",
+        "real": 0.418,
+        "synthetic": 0.403
+      },
+      {
+        "pair": "bmi ~ hba1c",
+        "real": 0.271,
+        "synthetic": 0.241
+      },
+      {
+        "pair": "hemoglobin ~ gender",
+        "real": -0.536,
+        "synthetic": -0.548
+      },
+      {
+        "pair": "serum_creatinine ~ blood_urea_nitrogen",
+        "real": 0.444,
+        "synthetic": 0.42
+      }
+    ]
+  },
+  "discriminator": {
+    "propensity_auc": 0.6185,
+    "pmse": 0.01185,
+    "note": "0.5 = a strong classifier cannot tell real from synthetic rows; 1.0 = perfectly separable"
+  },
+  "tstr": [
+    {
+      "config": "cvd_mode_a",
+      "features": 13,
+      "real_test_rows": 1172,
+      "trained_on_real_auc": 0.7986,
+      "trained_on_synthetic_auc": 0.7818,
+      "auc_ratio": 0.979
+    },
+    {
+      "config": "cvd_mode_b",
+      "features": 29,
+      "real_test_rows": 1172,
+      "trained_on_real_auc": 0.8103,
+      "trained_on_synthetic_auc": 0.786,
+      "auc_ratio": 0.97
+    },
+    {
+      "config": "diabetes_mode_a",
+      "features": 13,
+      "real_test_rows": 866,
+      "trained_on_real_auc": 0.7923,
+      "trained_on_synthetic_auc": 0.7775,
+      "auc_ratio": 0.981
+    },
+    {
+      "config": "diabetes_mode_b",
+      "features": 27,
+      "real_test_rows": 866,
+      "trained_on_real_auc": 0.8276,
+      "trained_on_synthetic_auc": 0.8109,
+      "auc_ratio": 0.98
+    },
+    {
+      "config": "hypertension_mode_a",
+      "features": 11,
+      "real_test_rows": 880,
+      "trained_on_real_auc": 0.7679,
+      "trained_on_synthetic_auc": 0.7465,
+      "auc_ratio": 0.972
+    },
+    {
+      "config": "hypertension_mode_b",
+      "features": 27,
+      "real_test_rows": 880,
+      "trained_on_real_auc": 0.7868,
+      "trained_on_synthetic_auc": 0.7788,
+      "auc_ratio": 0.99
+    }
+  ],
+  "privacy": {
+    "exact_copies_of_a_real_record_all_source_columns": 0,
+    "dcr_features": [
+      "age",
+      "gender",
+      "education_level",
+      "poverty_income_ratio",
+      "bmi",
+      "waist_circumference",
+      "mean_sbp",
+      "mean_dbp",
+      "mean_pulse",
+      "smoking_status",
+      "alcohol_frequency",
+      "physical_activity_level",
+      "sedentary_minutes"
+    ],
+    "rows_compared": {
+      "real": 4367,
+      "synthetic": 4312
+    },
+    "synthetic_rows_identical_to_a_real_row_on_dcr_features": 0,
+    "real_rows_identical_to_another_real_row_on_dcr_features": 0,
+    "dcr_synthetic_to_real": {
+      "p5": 0.842,
+      "median": 1.595
+    },
+    "nn_distance_real_to_other_real": {
+      "p5": 0.813,
+      "median": 1.525
+    },
+    "note": "Synthetic rows should be no closer to real rows than real rows are to each other."
+  }
+}

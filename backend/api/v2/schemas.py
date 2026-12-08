@@ -96,7 +96,7 @@ class ModeBInputs(ModeAInputs):
 class _PredictBase(_Strict):
     diseases: list[Disease] = Field(default_factory=lambda: list(Disease), min_length=1)
     include_explanation: bool = True
-    # Accepted now so clients do not change when Phase 2C lands; currently a no-op.
+    # Persist this submission to the caller's history (requires an X-Client-ID header).
     save_to_history: bool = True
     # Optional label stored with the history entry only; never used by the models.
     patient_name: str | None = Field(default=None, max_length=120)
@@ -229,3 +229,67 @@ class HistoryDetail(BaseModel):
 class HistoryDeleteResponse(BaseModel):
     deleted_rows: int
     submission_id: str | None = None
+
+
+# ----------------------------------------------------------------------------- wearable import
+class DerivedInput(BaseModel):
+    """A model input suggested from smartwatch data. The client decides whether to apply it."""
+
+    name: str
+    value: float | str
+    unit: str | None
+    method: str
+    confidence: Literal["good", "approximate", "low"]
+    apply_by_default: bool
+    note: str
+
+
+class WearableQuality(BaseModel):
+    records_total: int
+    records_used: int
+    records_rejected: dict[str, int]
+    period_start: str | None
+    period_end: str | None
+    period_days: int
+    valid_days: int = Field(description="Days with at least 10 h of heart-rate samples")
+    heart_rate_interval_minutes: float
+    devices: list[str]
+
+
+class WearableDay(BaseModel):
+    date: str
+    wear_minutes: int
+    valid: bool
+    resting_heart_rate: float | None = None
+    steps: float | None = None
+    sedentary_minutes: float | None = None
+    sleep_minutes: float | None = None
+    systolic: float | None = None
+    diastolic: float | None = None
+    vigorous_sessions: int = 0
+    moderate_sessions: int = 0
+
+
+class WearableSummary(BaseModel):
+    derived_inputs: list[DerivedInput]
+    quality: WearableQuality
+    days: list[WearableDay]
+    info: dict[str, float | None] = Field(description="Display-only summaries; not used by the models")
+    warnings: list[str]
+
+
+class WearableRecord(_Strict):
+    """One measurement, as sent by a live sensor bridge (same columns as the CSV export)."""
+
+    timestamp: str = Field(max_length=40)
+    metric: str = Field(max_length=40)
+    value: float | str
+    unit: str | None = Field(None, max_length=16)
+    context: str | None = Field(None, max_length=32)
+    source: str | None = Field(None, max_length=32)
+    device_id: str | None = Field(None, max_length=64)
+    detail: str | None = Field(None, max_length=64)
+
+
+class WearableRecordsRequest(_Strict):
+    records: list[WearableRecord] = Field(min_length=1, max_length=100_000)

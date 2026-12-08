@@ -17,7 +17,7 @@
       "prevalence_pct": 12.58
     },
     "target_diabetes": {
-      "definition": "hba1c>=6.5 OR fasting_glucose>=126 OR DIQ010=1 OR DIQ050=1 OR DIQ070=1 (ADA criteria)",
+      "definition": "hba1c>=6.5 OR fasting_glucose>=126 OR DIQ010=1 OR DIQ050=1 OR DIQ070=1 (ADA criteria); cohort = participants with hba1c OR fasting_glucose measured",
       "source_variables": [
         "hba1c",
         "fasting_glucose",
@@ -25,24 +25,89 @@
         "DIQ050",
         "DIQ070"
       ],
-      "n_positive": 1385,
-      "n_negative": 6421,
-      "n_undeterminable": 3,
-      "n_evaluable": 7806,
-      "prevalence_pct": 17.74
+      "n_positive": 1105,
+      "n_negative": 4664,
+      "n_undeterminable": 2040,
+      "n_evaluable": 5769,
+      "prevalence_pct": 19.15
     },
     "target_hypertension": {
-      "definition": "mean_sbp>=140 OR mean_dbp>=90 OR BPQ020=1 (JNC7 definition)",
+      "definition": "mean_sbp>=140 OR mean_dbp>=90 OR BPQ020=1 (JNC7 definition); cohort = participants with >=1 valid oscillometric BP reading",
       "source_variables": [
         "mean_sbp",
         "mean_dbp",
         "BPQ020"
       ],
-      "n_positive": 3331,
-      "n_negative": 4469,
-      "n_undeterminable": 9,
-      "n_evaluable": 7800,
-      "prevalence_pct": 42.71
+      "n_positive": 2618,
+      "n_negative": 3245,
+      "n_undeterminable": 1946,
+      "n_evaluable": 5863,
+      "prevalence_pct": 44.65
+    }
+  },
+  "cohort_restriction": {
+    "rule": {
+      "target_diabetes": "restricted to participants with hba1c or fasting_glucose measured",
+      "target_hypertension": "restricted to participants with >=1 valid BP reading (mean_sbp or mean_dbp)",
+      "target_cvd": "unchanged (self-report only)"
+    },
+    "before_restriction": {
+      "target_diabetes": {
+        "glycaemic_lab_present": {
+          "n": 5769,
+          "prevalence_pct": 19.15
+        },
+        "glycaemic_lab_missing": {
+          "n": 2037,
+          "prevalence_pct": 13.75
+        }
+      },
+      "target_hypertension": {
+        "bp_present": {
+          "n": 5863,
+          "prevalence_pct": 44.65
+        },
+        "bp_missing": {
+          "n": 1937,
+          "prevalence_pct": 36.81
+        }
+      }
+    },
+    "after_restriction": {
+      "target_diabetes": {
+        "cohort_n": 5769,
+        "glycaemic_lab_missing_in_cohort": 0,
+        "routine_labs_present": {
+          "n": 5420,
+          "prevalence_pct": 19.0
+        },
+        "routine_labs_missing": {
+          "n": 349,
+          "prevalence_pct": 21.49
+        }
+      },
+      "target_hypertension": {
+        "cohort_n": 5863,
+        "bp_missing_in_cohort": 0,
+        "routine_labs_present": {
+          "n": 5254,
+          "prevalence_pct": 44.23
+        },
+        "routine_labs_missing": {
+          "n": 609,
+          "prevalence_pct": 48.28
+        }
+      },
+      "target_cvd": {
+        "routine_labs_present": {
+          "n": 5421,
+          "prevalence_pct": 12.6
+        },
+        "routine_labs_missing": {
+          "n": 2386,
+          "prevalence_pct": 12.53
+        }
+      }
     }
   }
 }

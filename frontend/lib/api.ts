@@ -8,18 +8,37 @@ import type {
   ModelMetricsResponse,
   PredictRequest,
   PredictResponse,
+  WearableSummary,
 } from "./types";
 
-export const API_BASE = process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:8000";
+const DEFAULT_API_BASE = "http://127.0.0.1:8000";
+const API_BASE = process.env.NEXT_PUBLIC_API_BASE_URL || DEFAULT_API_BASE;
+
+// Localhost is a convenient development default but is almost certainly wrong in a deployed build.
+// NEXT_PUBLIC_* values are inlined at build time, so this check reflects how the bundle was built.
+if (process.env.NODE_ENV === "production" && !process.env.NEXT_PUBLIC_API_BASE_URL) {
+  console.warn(
+    `[api] NEXT_PUBLIC_API_BASE_URL was not set when this production build was made; falling back to ${DEFAULT_API_BASE}. ` +
+      "Set it to the deployed backend origin and rebuild.",
+  );
+}
+
+/** Default per-request timeout; prediction (model inference + SHAP) gets longer. */
+const DEFAULT_TIMEOUT_MS = 30_000;
+const PREDICT_TIMEOUT_MS = 60_000;
 
 export class ApiError extends Error {
   status: number;
+  /** Backend error code (e.g. "v2_unavailable"), when the body carried one. */
+  code: string | null;
+  /** Per-field validation messages (422 only). Backend `details` arrays are never surfaced. */
   details: string[];
 
-  constructor(status: number, message: string, details: string[] = []) {
+  constructor(status: number, message: string, details: string[] = [], code: string | null = null) {
     super(message);
     this.name = "ApiError";
     this.status = status;
+    this.code = code;
     this.details = details;
   }
 }
@@ -36,15 +55,38 @@ function describeValidation(items: ValidationItem[]): string[] {
   });
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+function retryAfterText(header: string | null): string {
+  if (!header) return "Please wait a moment and try again.";
+  const secs = Number(header);
+  if (Number.isFinite(secs) && secs >= 0) {
+    const n = Math.max(1, Math.ceil(secs));
+    return `Please try again in ${n} second${n === 1 ? "" : "s"}.`;
+  }
+  const when = Date.parse(header);
+  if (!Number.isNaN(when)) {
+    const n = Math.max(1, Math.ceil((when - Date.now()) / 1000));
+    return `Please try again in ${n} second${n === 1 ? "" : "s"}.`;
+  }
+  return "Please wait a moment and try again.";
+}
+
+async function request<T>(path: string, init?: RequestInit, timeoutMs = DEFAULT_TIMEOUT_MS): Promise<T> {
   let response: Response;
   try {
     const headers = new Headers(init?.headers);
     const clientId = getClientId();
     if (clientId) headers.set("X-Client-ID", clientId);
-    response = await fetch(`${API_BASE}${path}`, { ...init, headers });
-  } catch {
-    throw new ApiError(0, "Cannot reach the assessment service. Check that the backend is running.");
+    response = await fetch(`${API_BASE}${path}`, { ...init, headers, signal: AbortSignal.timeout(timeoutMs) });
+  } catch (e) {
+    if (e instanceof DOMException && (e.name === "TimeoutError" || e.name === "AbortError")) {
+      throw new ApiError(
+        0,
+        `The assessment service did not respond within ${Math.round(timeoutMs / 1000)} seconds. Please try again.`,
+        [],
+        "timeout",
+      );
+    }
+    throw new ApiError(0, "Cannot reach the assessment service. Check that the backend is running.", [], "network");
   }
   if (response.ok) {
     return (await response.json()) as T;
@@ -56,21 +98,49 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     /* non-JSON error body */
   }
   const obj = (body ?? {}) as Record<string, unknown>;
+  const code = typeof obj.error === "string" ? obj.error : null;
+
   if (response.status === 422 && Array.isArray(obj.detail)) {
-    throw new ApiError(422, "Some values were not accepted.", describeValidation(obj.detail as ValidationItem[]));
+    throw new ApiError(422, "Some values were not accepted.", describeValidation(obj.detail as ValidationItem[]), code);
   }
-  if (response.status === 503) {
+  if (response.status === 413) {
+    throw new ApiError(413, "The request was too large for the service to accept.", [], code);
+  }
+  if (response.status === 429) {
     throw new ApiError(
-      503,
-      "The assessment models are currently unavailable.",
-      Array.isArray(obj.details) ? (obj.details as string[]) : [],
+      429,
+      `Too many requests. ${retryAfterText(response.headers.get("Retry-After"))}`,
+      [],
+      code,
     );
   }
+  if (response.status === 503) {
+    const message =
+      code === "v2_history_unavailable"
+        ? "Saved history is temporarily unavailable. Please try again later."
+        : code === "v2_unavailable"
+          ? "The assessment models are currently unavailable."
+          : "The service is temporarily unavailable. Please try again later.";
+    throw new ApiError(503, message, [], code);
+  }
   if (typeof obj.detail === "string") {
-    throw new ApiError(response.status, obj.detail);
+    throw new ApiError(response.status, obj.detail, [], code);
+  }
+  if (typeof obj.message === "string" && response.status < 500) {
+    throw new ApiError(response.status, obj.message, [], code);
   }
   const requestId = typeof obj.request_id === "string" ? ` (reference ${obj.request_id})` : "";
-  throw new ApiError(response.status, `The service could not complete the request${requestId}.`);
+  throw new ApiError(response.status, `The service could not complete the request${requestId}.`, [], code);
+}
+
+/**
+ * Fire-and-forget request that wakes a sleeping backend (e.g. a Render free instance, which takes
+ * about a minute to start) while the visitor is still on the landing page. Errors are ignored.
+ */
+export function warmUpApi(): void {
+  fetch(`${API_BASE}/health`, { method: "GET", cache: "no-store", signal: AbortSignal.timeout(90_000) }).catch(
+    () => undefined,
+  );
 }
 
 export function getFeatures(mode: Mode): Promise<FeaturesResponse> {
@@ -78,11 +148,15 @@ export function getFeatures(mode: Mode): Promise<FeaturesResponse> {
 }
 
 export function predict(body: PredictRequest): Promise<PredictResponse> {
-  return request<PredictResponse>("/v2/predict", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
+  return request<PredictResponse>(
+    "/v2/predict",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    },
+    PREDICT_TIMEOUT_MS,
+  );
 }
 
 export function getHistory(limit = 10, beforeId?: number | null): Promise<HistoryList> {
@@ -105,4 +179,13 @@ export function clearHistory(): Promise<HistoryDeleteResponse> {
 
 export function getModelMetrics(): Promise<ModelMetricsResponse> {
   return request<ModelMetricsResponse>("/v2/model-metrics");
+}
+
+/** Summarises a smartwatch CSV export on the server (nothing is stored) and suggests model inputs. */
+export function summarizeWearable(csvText: string): Promise<WearableSummary> {
+  return request<WearableSummary>(
+    "/v2/wearable/summary",
+    { method: "POST", headers: { "Content-Type": "text/csv" }, body: csvText },
+    PREDICT_TIMEOUT_MS,
+  );
 }

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import uuid
 from typing import Literal
 
@@ -9,7 +10,7 @@ import annotated_types
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 
-from backend.api.v2 import config, history, service
+from backend.api.v2 import config, history, service, wearable
 from backend.api.v2.errors import HistoryUnavailableError, RegistryUnavailableError
 from backend.api.v2.preprocessing import FEATURE_SPECS, REQUIRED_FIELDS, input_field_names
 from backend.api.v2.registry import DISEASES, MODES, ModelRegistry
@@ -22,31 +23,49 @@ from backend.api.v2.schemas import (
     ModeBInputs,
     PredictRequest,
     PredictResponse,
+    WearableRecordsRequest,
+    WearableSummary,
 )
 
 log = logging.getLogger("backend.api.v2")
 router = APIRouter(prefix="/v2", tags=["v2"])
 
 
+MIN_CLIENT_ID_LENGTH = 8
 MAX_CLIENT_ID_LENGTH = 128
+_CLIENT_ID_RE = re.compile(r"[A-Za-z0-9_-]+")
 
 
-def get_client_id(x_client_id: str | None = Header(default=None, alias="X-Client-ID")) -> str:
-    """Per-browser history scope. Missing/blank falls back to "anonymous" (curl / Swagger keep working)."""
+def get_optional_client_id(x_client_id: str | None = Header(default=None, alias="X-Client-ID")) -> str | None:
+    """Per-browser history scope (trimmed). None when the header is missing or blank.
+
+    Format: 8-128 characters of [A-Za-z0-9_-] (the frontend sends a UUID). There is deliberately
+    no shared fallback id: header-less callers can still predict but cannot store or read history,
+    so one caller can never see another's submissions through a common bucket.
+    """
     value = (x_client_id or "").strip()
     if not value:
-        return database.DEFAULT_CLIENT_ID
-    if len(value) > MAX_CLIENT_ID_LENGTH:
-        raise HTTPException(status_code=422, detail=f"X-Client-ID must be at most {MAX_CLIENT_ID_LENGTH} characters.")
+        return None
+    if not (MIN_CLIENT_ID_LENGTH <= len(value) <= MAX_CLIENT_ID_LENGTH) or not _CLIENT_ID_RE.fullmatch(value):
+        raise HTTPException(
+            status_code=422,
+            detail=f"X-Client-ID must be {MIN_CLIENT_ID_LENGTH}-{MAX_CLIENT_ID_LENGTH} characters of letters, digits, '-' or '_'.",
+        )
     return value
+
+
+def get_client_id(client_id: str | None = Depends(get_optional_client_id)) -> str:
+    """History endpoints require a client id."""
+    if client_id is None:
+        raise HTTPException(status_code=400, detail="An X-Client-ID header is required to access saved history.")
+    return client_id
 
 
 def get_registry(request: Request) -> ModelRegistry:
     registry = getattr(request.app.state, "v2_registry", None)
     if registry is None:
-        raise RegistryUnavailableError(
-            "V2 models are unavailable.", getattr(request.app.state, "v2_startup_errors", []) or []
-        )
+        # Startup reasons (paths, exception text) are logged server-side only, never returned.
+        raise RegistryUnavailableError("The assessment models are unavailable.")
     return registry
 
 
@@ -54,7 +73,7 @@ def get_registry(request: Request) -> ModelRegistry:
 def predict(
     body: PredictRequest,
     registry: ModelRegistry = Depends(get_registry),
-    client_id: str = Depends(get_client_id),
+    client_id: str | None = Depends(get_optional_client_id),
 ):
     try:
         return service.predict(registry, body, client_id)
@@ -73,7 +92,8 @@ def health(request: Request):
             content={
                 "status": "unavailable",
                 "database_backend": database.backend_name(),
-                "errors": getattr(request.app.state, "v2_startup_errors", []),
+                # count only: the reasons can contain filesystem paths and exception text (see server log)
+                "startup_error_count": len(getattr(request.app.state, "v2_startup_errors", []) or []),
             },
         )
     configs = {
@@ -84,7 +104,6 @@ def health(request: Request):
             "model_name": b.model_name,
             "artifact_sha256": b.sha256,
             "explanations_available": b.explainer is not None,
-            "explanation_error": b.explanation_error,
         }
         for b in registry.all()
     }
@@ -200,3 +219,52 @@ def delete_all_history(confirm: bool = Query(False), client_id: str = Depends(ge
     if not confirm:
         raise HTTPException(status_code=422, detail="Deleting all V2 history requires ?confirm=true.")
     return HistoryDeleteResponse(deleted_rows=_db(history.delete_all, client_id))
+
+# ----------------------------------------------------------------------------- wearable import
+WEARABLE_PATH = "/v2/wearable/summary"
+
+
+@router.post(
+    "/wearable/summary",
+    response_model=WearableSummary,
+    openapi_extra={
+        "requestBody": {
+            "required": True,
+            "content": {
+                "text/csv": {"schema": {"type": "string"}},
+                "application/json": {"schema": WearableRecordsRequest.model_json_schema()},
+            },
+        }
+    },
+)
+async def wearable_summary(request: Request):
+    """Summarise a smartwatch export and suggest model inputs.
+
+    Send the CSV export as ``text/csv`` or, from a live sensor bridge, ``{"records": [...]}`` as
+    ``application/json``. Nothing is stored; the client decides which suggested inputs to apply.
+    """
+    content_type = request.headers.get("content-type", "").split(";")[0].strip().lower()
+    body = await request.body()
+    try:
+        if content_type == "application/json":
+            from pydantic import ValidationError
+
+            try:
+                parsed = WearableRecordsRequest.model_validate_json(body)
+            except ValidationError:
+                raise wearable.WearableParseError("JSON body must be {\"records\": [{\"timestamp\", \"metric\", \"value\", ...}]}.")
+            rows = [r.model_dump() for r in parsed.records]
+            return wearable.summarize(rows, len(rows))
+        if content_type in ("text/csv", "text/plain", "application/csv", "application/vnd.ms-excel"):
+            try:
+                text = body.decode("utf-8")
+            except UnicodeDecodeError:
+                raise wearable.WearableParseError("The file is not UTF-8 text.")
+            rows, n = wearable.records_from_csv(text)
+            return wearable.summarize(rows, n)
+    except wearable.WearableParseError as exc:
+        return JSONResponse(status_code=422, content={"error": "invalid_wearable_data", "message": str(exc), "details": []})
+    return JSONResponse(
+        status_code=415,
+        content={"error": "unsupported_media_type", "message": "Send text/csv or application/json.", "details": []},
+    )

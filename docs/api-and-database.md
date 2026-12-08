@@ -1,16 +1,29 @@
 # Backend API and Database
 
-> The backend is a single V2 FastAPI application (`backend/api/main.py`, engine in `backend/api/v2/`). It is **implemented and verified by the automated suite** (`backend/tests/`, 123 tests passing) and is consumed by the Next.js frontend. The earlier V1 prototype has been retired (see §4).
+> The backend is a single V2 FastAPI application (`backend/api/main.py`, engine in `backend/api/v2/`). It is **implemented and verified by the automated suite** (`backend/tests/`) and is consumed by the Next.js frontend. The earlier V1 prototype has been retired (see §4).
 
 ## 1. Running
 
 | Entry point | Command | Serves |
 |---|---|---|
-| Application | `.\.venv\Scripts\python.exe -m uvicorn backend.api.main:app --reload` | `GET /`, `GET /health`, `/v2/*` |
+| Application | `.\venv\Scripts\python.exe -m uvicorn backend.api.main:app --reload` | `GET /`, `GET /health`, `/v2/*` |
 
-Environment: project `.venv` (Python 3.13). Pinned in `backend/requirements.txt` (+ `backend/requirements-dev.txt` for `pytest`, `httpx`): scikit-learn 1.9.0 (matches the version recorded in `stage_1f_results.json`), xgboost 3.4.1, shap 0.54.1, fastapi 0.165.0, pydantic 2.14.4, pandas 3.1.1, numpy 2.5.5, uvicorn 0.54.0, joblib 1.6.0, pyarrow 26.0.1, tzdata 2026.6, matplotlib 3.11.2 (research scripts only). `psycopg[binary]==3.3.9` and `python-dotenv==1.2.4` support Postgres and `.env` loading. Run tests from the repo root: `.venv\Scripts\python -m pytest backend/tests -v`.
+Environment: project `venv` (Python 3.12; 3.12+ supported). Pinned in `backend/requirements.txt` (+ `backend/requirements-dev.txt` for `pytest`, `httpx`): scikit-learn 1.9.0 (matches the version recorded in `stage_1f_results.json`), xgboost 3.4.1, shap 0.54.1, fastapi 0.165.0, starlette 1.10.0 (pinned explicitly; previously only transitive), pydantic 2.14.4, pandas 3.1.1, numpy 2.5.5, uvicorn 0.54.0, joblib 1.6.0, pyarrow 26.0.1, tzdata 2026.6, matplotlib 3.11.2 (research scripts only). `psycopg[binary]==3.3.9` and `python-dotenv==1.2.4` support Postgres and `.env` loading. Run tests from the repo root: `.\venv\Scripts\python.exe -m pytest backend/tests -v`.
 
-`backend/api/main.py` creates the FastAPI app (`title="Preventive Health Risk Assessment API"`, `version="2.0"`) with the `v2_lifespan` startup, CORS (origins from `CORS_ORIGINS`, default `http://localhost:3000,http://127.0.0.1:3000`; headers `Content-Type`, `Accept`, `X-Client-ID`), the `V2Error` handler and the `/v2` router, plus lightweight `GET /` and `GET /health` returning `{"status": "ok", "version": "2.0"}`. **A failed model-registry load never takes the process down**: errors are logged as structured JSON, `/v2/health`, `/v2/predict`, `/v2/model-metrics` and `/v2/features/*` return 503, and `/`, `/health` and the history endpoints (database only) keep working.
+`backend/api/main.py` creates the FastAPI app (`title="Hale API"`, `version="2.0"`) with the `v2_lifespan` startup, CORS (origins from `CORS_ORIGINS`, default `http://localhost:3000,http://127.0.0.1:3000`; methods `GET`/`POST`/`DELETE`; headers `Content-Type`, `Accept`, `X-Client-ID`; **no credentials**, since no cookies are used; `Retry-After` exposed), the `V2Error` and validation-error handlers and the `/v2` router, plus lightweight `GET /` and `GET /health` returning `{"status": "ok", "version": "2.0"}`. **A failed model-registry load never takes the process down**: errors are logged as structured JSON (server-side only), `/v2/health`, `/v2/predict`, `/v2/model-metrics` and `/v2/features/*` return 503, and `/`, `/health` and the history endpoints (database only) keep working.
+
+### 1.1 Hardening (`backend/api/v2/security.py`, `errors.py`)
+
+| Control | Behaviour | Configure |
+|---|---|---|
+| Request size limit | Bodies over the limit get **413** `{"error":"request_too_large"}`, checked from `Content-Length` and while streaming | `MAX_REQUEST_BYTES` (default 65536; a full Mode B body is ~1.5 KB) |
+| Rate limit | `POST /v2/predict` (CPU-heavy live SHAP) is limited per client address with a sliding one-minute window; excess gets **429** `{"error":"rate_limited"}` with `Retry-After` | `PREDICT_RATE_LIMIT_PER_MINUTE` (default 30; `0` disables). In-memory, per process; behind a proxy run uvicorn with `--proxy-headers` |
+| Security headers | Every response: `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store` (responses hold health data), `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'`, `Cross-Origin-Resource-Policy: same-site`. Swagger UI paths skip CSP/no-store | none |
+| API docs | `/docs`, `/redoc`, `/openapi.json` are disabled when `APP_ENV=production` | `APP_ENV` |
+| Validation errors | 422 bodies contain only `loc`, `msg`, `type` per error. FastAPI's default echoed the submitted value, which returned health data and **crashed with a 500 for `NaN`/`Infinity`** (not JSON-serialisable) | none |
+| Internal detail | Startup reasons (paths, exception text) and explainer errors are logged, never returned: 503 bodies have empty `details`, `/v2/health` reports only `startup_error_count`, `explanation_unavailable_reason` is a generic sentence | none |
+| Model integrity | Each record in `stage_1f_results.json` pins `artifact_sha256`; the file hash is checked **before** `joblib.load` (unpickling executes code). Missing or mismatching hashes fail startup | regenerate with Stage 1F |
+| DB connect timeout | Postgres `connect_timeout` and SQLite busy timeout, so an unreachable database yields a 503 instead of a hung request | `DB_CONNECT_TIMEOUT` (seconds, default 10) |
 
 ## 2. V2 package layout (`backend/api/v2/`)
 
@@ -25,8 +38,9 @@ Environment: project `.venv` (Python 3.13). Pinned in `backend/requirements.txt`
 | `history.py` | Maps results to/from `v2_assessments` rows (SQL lives in `database.py`) |
 | `router.py` | `/v2` routes; no business logic |
 | `errors.py` | Typed errors → HTTP (no `str(exc)` leaks) |
-| `tools/build_hypertension_a_background.py` | One-off builder for the SHAP background asset |
-| `assets/hypertension_mode_a_shap_background.parquet` | 200 training-split rows (seed 42) for the Hypertension A `LinearExplainer` |
+| `security.py` | Request-size limit, per-client predict rate limit, security headers (see §1.1) |
+| `tools/build_shap_backgrounds.py` | Builds the SHAP background asset for every config whose base model is a LogisticRegression; removes stale ones. Re-run after every Stage 1F re-run |
+| `assets/{config_key}_shap_background.parquet` | 200 training-split rows (seed 42) per `LinearExplainer` config |
 
 ### 2.1 Registry startup (`registry.load_registry`)
 
@@ -34,7 +48,8 @@ Source of truth: `backend/ml/evaluation/stage_1f/stage_1f_results.json` (`featur
 
 - document is Stage `1F` with exactly the six configs (`{cvd,diabetes,hypertension}_mode_{a,b}`);
 - per config: `n_features == len(features)`, unique names, no survey/`target_*` columns, every feature has an encoder and a schema field, threshold in (0,1), calibration `sigmoid`;
-- artifact path exists (JSON paths are `backend/`-relative with Windows separators and are normalized), deserializes, is a `CalibratedClassifierCV` with one sigmoid calibrator and `classes_ == [0, 1]`, matches `n_features_in_`/`feature_names_in_`, and passes an all-NaN `predict_proba` smoke test.
+- `artifact_sha256` present (64 lowercase hex) and equal to the file's SHA-256, checked before deserialising;
+- artifact path exists (JSON paths are `backend/`-relative; Windows or POSIX separators are normalized), deserializes, is a `CalibratedClassifierCV` with one sigmoid calibrator and `classes_ == [0, 1]`, matches `n_features_in_`/`feature_names_in_`, and passes an all-NaN `predict_proba` smoke test.
 
 Soft failures (predictions still served, `/v2/health` returns 200 with `"degraded"`): the per-config explainer cannot be built or fails its additivity self-check (≤ 1e-5). A runtime scikit-learn version differing from the JSON is logged and reported.
 
@@ -42,16 +57,16 @@ Soft failures (predictions still served, `/v2/health` returns 200 with `"degrade
 
 | Method | Path | Purpose | Status codes |
 |---|---|---|---|
-| POST | `/v2/predict` | Disease-specific probabilities, locked-threshold decisions, optional live SHAP; optionally persists | 200; 422 validation; 503 registry unavailable; 500 generic `{"error":"internal_error","request_id"}` |
-| GET | `/v2/health` | Registry state, per-config load/explainer status, SHA-256s, runtime vs expected versions | 200 (`ok` or `degraded`); 503 (`unavailable`). Also reports `database_backend`: `"postgresql"` or `"sqlite"` (never the connection string) |
+| POST | `/v2/predict` | Disease-specific probabilities, locked-threshold decisions, optional live SHAP; optionally persists (needs `X-Client-ID`) | 200; 413; 422 validation; 429 rate limited; 503 registry unavailable; 500 generic `{"error":"internal_error","request_id"}` |
+| GET | `/v2/health` | Registry state, per-config load/explainer status, SHA-256s, runtime vs expected versions | 200 (`ok` or `degraded`); 503 (`unavailable`, with `startup_error_count` only). Also reports `database_backend`: `"postgresql"` or `"sqlite"` (never the connection string) |
 | GET | `/v2/model-metrics` | **Offline research evaluation only**, from `stage_1f_results.json`, with caveats; no per-user data | 200; 503 |
 | GET | `/v2/features/{mode}` | Field metadata (labels, units, enums, hard bounds, training range, required flag, which diseases use each field) | 200; 422; 503 |
-| GET | `/v2/history?limit&before_id` | Newest-first submissions grouped by `submission_id` (`limit` 1-100, default 20) with `next_before_id` cursor | 200; 422; 503 (DB error) |
-| GET | `/v2/history/{submission_id}` | One submission with stored inputs, encoded vector, imputed features | 200; 404 |
-| DELETE | `/v2/history/{submission_id}` | Delete one submission | 200; 404 |
-| DELETE | `/v2/history?confirm=true` | Delete all V2 history | 200; 422 unless `confirm=true` |
+| GET | `/v2/history?limit&before_id` | Newest-first submissions grouped by `submission_id` (`limit` 1-100, default 20) with `next_before_id` cursor (`null` exactly when no older submission exists) | 200; 400 no client id; 422; 503 (DB error) |
+| GET | `/v2/history/{submission_id}` | One submission with stored inputs, encoded vector, imputed features | 200; 400; 404 |
+| DELETE | `/v2/history/{submission_id}` | Delete one submission | 200; 400; 404 |
+| DELETE | `/v2/history?confirm=true` | Delete all of the caller's history | 200; 400; 422 unless `confirm=true` |
 
-History routes need only the database, so they keep working while the model registry is unavailable.
+History routes need only the database, so they keep working while the model registry is unavailable. They all require an `X-Client-ID` header (§5.0.1).
 
 ### 3.1 `POST /v2/predict`
 
@@ -61,7 +76,7 @@ Request: `{ "mode": "A" | "B", "diseases": [...] (default all three, unique, non
 - **Per disease** the response returns `probability` (calibrated `predict_proba[:, 1]`, never `predict()`, never a second sigmoid), `threshold` (locked), `predicted_positive` (`probability >= threshold`), `decision_label` (`screen_positive`/`screen_negative`), `imputed_features`, `ignored_inputs`, `warnings`, `model_version` (`stage1f/<config_key>`), `artifact_sha256`, and `explanation` (or `explanation_unavailable_reason`).
 - **`ignored_inputs`** makes leakage exclusions explicit: Hypertension A/B ignore `mean_sbp`/`mean_dbp`; Diabetes B ignores `hba1c`/`fasting_glucose`.
 - **No aggregate or 0-100 score exists.** The response is `submission_id`, `created_at` (UTC), `mode`, `results[]`, `history_saved`, `input_adjustments`, `warnings[]`, `disclaimer`.
-- **Persistence policy:** with `save_to_history=true` all rows of the submission are inserted in **one transaction after every prediction succeeded**. If persistence fails the endpoint still returns **200** with `history_saved=false` and an entry in the top-level `warnings` (no internal detail). `save_to_history=false` stores nothing.
+- **Persistence policy:** saving requires an `X-Client-ID` header; without one the prediction is returned with `history_saved=false` and a top-level warning. With `save_to_history=true` and a client id, all rows of the submission are inserted in **one transaction after every prediction succeeded**. If persistence fails the endpoint still returns **200** with `history_saved=false` and an entry in the top-level `warnings` (no internal detail). `save_to_history=false` stores nothing.
 
 ### 3.2 Encoding contract (`preprocessing.py`, mirrors `nhanes_harmonizer.py`)
 
@@ -89,7 +104,6 @@ The original prototype (a single RandomForestRegressor 0–100 score on a small 
 
 Leftovers to be aware of:
 
-- `backend/ml/scripts/main.py` is a V1 end-to-end runner that imports the deleted helpers and reads the deleted dataset and model. It sits in the protected research-scripts directory and was deliberately left untouched; it no longer runs and can be deleted with explicit approval.
 - An existing local `backend/database/healthrisk.db` may still contain the old V1 `assessments` table and rows. The code no longer creates or reads it and nothing was dropped; delete the file (it is git-ignored) if the old data is not wanted.
 - Historical research reports under `backend/ml/data/` and `backend/ml/evaluation/` still mention the V1 dataset; they are frozen records.
 ## 5. Database (`backend/database/database.py`)
@@ -109,7 +123,9 @@ Tests always run offline against a temporary SQLite file: `conftest.py` sets `DA
 
 ### 5.0.1 Per-user history (`X-Client-ID`)
 
-History is scoped per browser. Every request may carry an `X-Client-ID` header (the frontend sends a UUID kept in `localStorage`). The API trims it; missing or blank falls back to `"anonymous"` (so `curl` and Swagger keep working); more than 128 characters is a 422. All history reads and deletes are filtered with `WHERE client_id = ...` in the database layer, so one client cannot list, fetch or delete another client's submissions (they get `404` / `0` rows), and `DELETE /v2/history?confirm=true` clears only the caller's rows. The id is a separation key, **not authentication**: anyone who knows another client's id could use it, and `"anonymous"` is shared by all header-less callers. It is never included in responses.
+History is scoped per browser. Requests carry an `X-Client-ID` header (the frontend sends a UUID kept in `localStorage`). The API trims it and requires 8-128 characters of `[A-Za-z0-9_-]` (otherwise 422). **There is no shared fallback id**: without the header (or with a blank one) `POST /v2/predict` still predicts but does not save, and every history endpoint answers 400. (Earlier versions put all header-less callers into one shared `"anonymous"` bucket, so any `curl` user could read or delete the others' entries, patient names included; rows from that era keep `client_id = 'anonymous'` and are no longer served to anyone.) All history reads and deletes are filtered with `WHERE client_id = ...` in the database layer, so one client cannot list, fetch or delete another client's submissions (they get `404` / `0` rows), and `DELETE /v2/history?confirm=true` clears only the caller's rows. The id is a separation key, **not authentication**: anyone who learns another browser's id could use it. It is never included in responses.
+
+**Data protection:** inputs and the optional patient name are stored unencrypted in the database (SQLite file or Postgres; Neon encrypts its storage at rest). There is no login. Do not store real patient identities unless the deployment adds authentication and appropriate safeguards. A V1-era `healthrisk.db` containing 87 demo rows (no names) exists in early git history; removing it requires a history rewrite (not done).
 
 ### 5.1 Table `v2_assessments`
 
@@ -143,10 +159,11 @@ Functions: `create_v2_tables`, `save_v2_submission` (single transaction; all row
 
 | File | Covers |
 |---|---|
-| `conftest.py` | Offline SQLite only (`DATABASE_URL` neutralised), temp-DB redirect before app import, local-DB integrity guard, shared fixtures |
+| `conftest.py` | Offline SQLite only (`DATABASE_URL` neutralised), predict rate limit disabled for the suite, temp-DB redirect before app import, local-DB integrity guard, shared fixtures |
 | `test_v2_schemas.py`, `test_v2_preprocessing.py` | Validation, encoding table, leakage exclusions, training-range table equals processed data |
-| `test_v2_registry.py` | Six configs/thresholds, tampered JSON, missing/corrupt artifacts, app stays up with V2 503 |
+| `test_v2_registry.py` | Six configs, threshold/feature-set invariants, pinned artifact hashes (swapped files never deserialised), tampered JSON, missing/corrupt artifacts, app stays up with V2 503 without leaking paths |
 | `test_v2_predict_parity.py` | Golden parity vs independent offline load (max diff 7.8e-16), full-test-split aggregate metrics vs `stage_1f_results.json` within 5e-5, threshold boundary, no double sigmoid |
-| `test_v2_shap.py` | Additivity, payload semantics, HTN-A background hygiene and premise check, concurrency, no pyplot, latency |
+| `test_v2_shap.py` | Additivity, payload semantics, training-split background hygiene for every LinearExplainer config (no stale assets, closed-form check), concurrency, no pyplot, latency |
 | `test_v2_api.py`, `test_v2_history.py` | Endpoints, persistence, atomicity, failure policy, history CRUD, `v2_assessments` created by the lifespan (not at import), per-client isolation (list / fetch / delete / delete-all / pagination), backend selection, CORS `X-Client-ID` and `CORS_ORIGINS` |
-| `test_v2_api.py` (also) | `GET /`, `GET /health`, OpenAPI contains only the V2 route set, CORS allows only the frontend origins |
+| `test_v2_api.py` (also) | `GET /`, `GET /health`, OpenAPI contains only the V2 route set, CORS allows only the frontend origins without credentials, NaN/Infinity → 422, 422 bodies never echo inputs, security headers, 413 (declared and streamed), rate limiter window and 429 + `Retry-After`, docs off in production, generic explainer-unavailable reason |
+| `test_v2_history.py` (also) | No shared header-less bucket (400 / not saved), legacy `anonymous` rows not served, client-id format rules, no phantom next page when the total is a multiple of `limit` |

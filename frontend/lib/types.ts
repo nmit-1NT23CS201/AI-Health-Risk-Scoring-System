@@ -3,8 +3,6 @@
 export type Mode = "A" | "B";
 export type Disease = "cvd" | "diabetes" | "hypertension";
 
-export const DISEASES: Disease[] = ["cvd", "diabetes", "hypertension"];
-
 export interface FeatureMeta {
   name: string;
   label: string;
@@ -180,4 +178,48 @@ export interface ModelMetricsResponse {
   evaluation: string;
   caveats: string[];
   configs: Record<string, ModelConfigMetrics>;
+}
+// ---------------------------------------------------------------- smartwatch import (/v2/wearable/summary)
+export interface DerivedInput {
+  name: string;
+  value: number | string;
+  unit: string | null;
+  method: string;
+  confidence: "good" | "approximate" | "low";
+  apply_by_default: boolean;
+  note: string;
+}
+
+export interface WearableQuality {
+  records_total: number;
+  records_used: number;
+  records_rejected: Record<string, number>;
+  period_start: string | null;
+  period_end: string | null;
+  period_days: number;
+  valid_days: number;
+  heart_rate_interval_minutes: number;
+  devices: string[];
+}
+
+export interface WearableDay {
+  date: string;
+  wear_minutes: number;
+  valid: boolean;
+  resting_heart_rate: number | null;
+  steps: number | null;
+  sedentary_minutes: number | null;
+  sleep_minutes: number | null;
+  systolic: number | null;
+  diastolic: number | null;
+  vigorous_sessions: number;
+  moderate_sessions: number;
+}
+
+export interface WearableSummary {
+  derived_inputs: DerivedInput[];
+  quality: WearableQuality;
+  days: WearableDay[];
+  info: Record<string, number | null>;
+  warnings: string[];
 }

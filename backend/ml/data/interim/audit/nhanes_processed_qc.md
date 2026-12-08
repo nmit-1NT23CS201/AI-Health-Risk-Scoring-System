@@ -20,19 +20,19 @@
 | Target | Positive | Negative | Missing/Undeterminable | Prevalence (%) |
 |---|---|---|---|---|
 | Hard CVD (MCQ160B-F) | 982 | 6,825 | 2 | 12.58% |
-| Diabetes (ADA criteria) | 1,385 | 6,421 | 3 | 17.74% |
-| Hypertension (JNC7) | 3,331 | 4,469 | 9 | 42.71% |
+| Diabetes (ADA criteria) | 1,105 | 4,664 | 2,040 | 19.15% |
+| Hypertension (JNC7) | 2,618 | 3,245 | 1,946 | 44.65% |
 
 ## 3. Mode A and Mode B Sample Sizes (per Model)
 
 | Model | Mode | N with target | N complete cases | N features |
 |---|---|---|---|---|
-| CVD_MODE | A | 7,807 | 4,383 | 13 |
-| CVD_MODE | B | 7,807 | 2,161 | 29 |
-| DIABETES_MODE | A | 7,806 | 4,383 | 13 |
-| DIABETES_MODE | B | 7,806 | 2,161 | 27 |
-| HYPERTENSION_MODE | A | 7,800 | 4,383 | 11 |
-| HYPERTENSION_MODE | B | 7,800 | 2,161 | 27 |
+| CVD_MODE | A | 7,807 | 4,367 | 13 |
+| CVD_MODE | B | 7,807 | 2,153 | 29 |
+| DIABETES_MODE | A | 5,769 | 4,191 | 13 |
+| DIABETES_MODE | B | 5,769 | 2,153 | 27 |
+| HYPERTENSION_MODE | A | 5,863 | 4,367 | 11 |
+| HYPERTENSION_MODE | B | 5,863 | 2,153 | 27 |
 
 ## 4. Feature Missingness Summary (Mode B, CVD Model)
 
@@ -41,7 +41,7 @@
 | ldl_cholesterol | 3,042 | 4,767 | 61.04% | NHANES fasting subsample (~41% of adults) |
 | triglycerides | 3,079 | 4,730 | 60.57% | NHANES fasting subsample (~41% of adults) |
 | fasting_glucose | 3,210 | 4,599 | 58.89% | NHANES fasting subsample (~41% of adults) |
-| alcohol_frequency | 5,230 | 2,579 | 33.03% |  |
+| alcohol_frequency | 5,225 | 2,584 | 33.09% |  |
 | ast_enzyme | 5,426 | 2,383 | 30.52% |  |
 | alt_enzyme | 5,438 | 2,371 | 30.36% |  |
 | serum_creatinine | 5,443 | 2,366 | 30.3% |  |
@@ -62,9 +62,9 @@
 | bmi | 5,970 | 1,839 | 23.55% |  |
 | poverty_income_ratio | 6,489 | 1,320 | 16.9% |  |
 | sedentary_minutes | 7,725 | 84 | 1.08% |  |
+| physical_activity_level | 7,747 | 62 | 0.79% |  |
 | smoking_status | 7,780 | 29 | 0.37% |  |
 | education_level | 7,783 | 26 | 0.33% |  |
-| physical_activity_level | 7,787 | 22 | 0.28% |  |
 | age | 7,809 | 0 | 0.0% |  |
 | gender | 7,809 | 0 | 0.0% |  |
 

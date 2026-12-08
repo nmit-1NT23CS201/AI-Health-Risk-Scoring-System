@@ -1,36 +1,52 @@
 """
 calibrate_and_optimize_thresholds.py
 ====================================
-Stage 1F — Probability Calibration and Validation-Set Threshold Optimization
+Stage 1F — Model-family selection (by CV), probability calibration, validation-set
+threshold selection, and the single final test evaluation.
 
-Performs:
-1. Probability calibration (Raw vs Sigmoid/Platt vs Isotonic) for the 6 final V2 candidate models.
-2. Honest cross-validated and out-of-fold calibration evaluation on the Validation set.
-3. Operating threshold optimization on the Validation set (screening sensitivity/specificity tradeoff).
-4. Final single-pass evaluation on the untouched held-out Test set (Default 0.50 vs Optimized threshold).
-5. Generation of comprehensive calibration curves, threshold sweeps, serialized calibrated models,
-   comparison CSV, results JSON, and exhaustive markdown report.
+PROTOCOL
+1. Family selection (per configuration): among the tuned candidates of Stage 1E-2
+   (Logistic Regression, HistGradientBoosting, XGBoost) and Stage 1E-3 (Random Forest),
+   pick the one with the highest mean 5-fold CV ROC-AUC on the tuning pool
+   (TRAIN + VALIDATION). Test metrics play no role.
+2. The chosen configuration (hyperparameters) is cloned and refitted on TRAIN only.
+3. Calibration is compared on VALIDATION with 5-fold out-of-fold (OOF) predictions produced
+   by EXACTLY the calibrator that ships:
+       CalibratedClassifierCV(FrozenEstimator(base), method=m).fit(X_val[tr], y_val[tr])
+   for m in {sigmoid, isotonic}; raw base probabilities are reported for reference.
+   The shipped method is sigmoid (Platt) by policy; the report states explicitly whether
+   isotonic would have been preferred by the comparison rule.
+4. The operating threshold is chosen on the sigmoid OOF validation probabilities
+   (grid 0.05..0.95 step 0.01; constraint sensitivity >= 0.65 and specificity >= 0.65;
+   maximise Youden's J, ties by F2 then F1; fallback max Youden's J).
+5. The deployed calibrator is fitted on the FULL validation split; its in-sample
+   validation sensitivity/specificity at the locked threshold are recorded next to the
+   OOF values as a reproduction check.
+6. Only after all six artifacts are saved and their thresholds locked is the TEST split
+   loaded, and each final calibrated model is evaluated on it exactly once.
 
-METHODOLOGY & LEAKAGE CONSTRAINTS:
-- Participant splits (70% Train, 15% Validation, 15% Test) are preserved strictly.
-- Base models are fitted ONLY on TRAIN.
-- Calibrators are fitted on VALIDATION (or evaluated via out-of-fold CV on validation).
-- Operating thresholds are selected ONLY on VALIDATION.
-- FINAL TEST set is evaluated EXACTLY ONCE after all calibration and threshold choices are locked.
-- Random seed = 42 everywhere.
+Every saved artifact's SHA-256 is written to stage_1f_results.json (``artifact_sha256``);
+the API refuses to load an artifact whose hash does not match.
+
+USAGE (repo root):
+    venv\\Scripts\\python.exe backend/ml/scripts/calibrate_and_optimize_thresholds.py
 """
 
 from __future__ import annotations
 
 import json
 import logging
-import math
-import os
-import pickle
 import sys
 import time
 from pathlib import Path
 from typing import Any
+
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+
+project_root = Path(__file__).resolve().parents[3]
+if str(project_root) not in sys.path:
+    sys.path.insert(0, str(project_root))
 
 import joblib
 import numpy as np
@@ -39,789 +55,455 @@ import sklearn
 from sklearn.base import clone
 from sklearn.calibration import CalibratedClassifierCV, calibration_curve
 from sklearn.frozen import FrozenEstimator
-from sklearn.isotonic import IsotonicRegression
-from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import (
-    accuracy_score,
     average_precision_score,
-    balanced_accuracy_score,
     brier_score_loss,
     confusion_matrix,
     f1_score,
     fbeta_score,
-    precision_score,
-    recall_score,
     roc_auc_score,
 )
 from sklearn.model_selection import StratifiedKFold
 
-# ─── Logging Setup ────────────────────────────────────────────────────────────
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s [%(levelname)s] %(message)s",
-    handlers=[logging.StreamHandler(sys.stdout)],
+from backend.ml.scripts.pipeline_common import (
+    BACKEND_DIR,
+    CONFIGS,
+    EVAL_DIR,
+    RANDOM_STATE,
+    assert_no_leakage,
+    backend_rel,
+    leakage_guard_self_test,
+    load_config_data,
+    sha256_file,
 )
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s",
+                    handlers=[logging.StreamHandler(sys.stdout)])
 log = logging.getLogger("stage_1f")
 
-# ─── Constants & Directories ──────────────────────────────────────────────────
-RANDOM_STATE = 42
-BASE_DIR = Path(__file__).resolve().parent.parent
-PROCESSED_DIR = BASE_DIR / "data" / "processed" / "nhanes_2021_2023"
-SPLITS_DIR = PROCESSED_DIR / "splits"
-
-STAGE_1F_DIR = BASE_DIR / "evaluation" / "stage_1f"
+STAGE_1F_DIR = EVAL_DIR / "stage_1f"
 CALIBRATION_DIR = STAGE_1F_DIR / "calibration"
 THRESHOLDS_DIR = STAGE_1F_DIR / "thresholds"
 MODELS_DIR = STAGE_1F_DIR / "models"
-
-for d in [STAGE_1F_DIR, CALIBRATION_DIR, THRESHOLDS_DIR, MODELS_DIR]:
-    d.mkdir(parents=True, exist_ok=True)
-
-# Non-predictor columns
-EXCLUDE_COLS = {
-    "SEQN", "WTINT2YR", "WTMEC2YR", "WTSAF2YR", "SDMVSTRA", "SDMVPSU"
-}
-
-TARGET_EXCLUDE = {
-    "cvd": {
-        "target_cvd", "target_cvd_mode_a", "target_cvd_mode_b",
-        "mcq160b", "mcq160c", "mcq160d", "mcq160e", "mcq160f",
-        "mcq160a", "mcq160m", "mcq160k", "mcq160l", "mcq220"
-    },
-    "diabetes": {
-        "target_diabetes", "target_diabetes_mode_a", "target_diabetes_mode_b",
-        "diq010", "did040", "diq050", "diq070", "lbxdba", "lbxglu"
-    },
-    "hypertension": {
-        "target_hypertension", "target_hypertension_mode_a", "target_hypertension_mode_b",
-        "bpq020", "bpq030", "bpq040a", "bpq050a", "bpa_mean_sbp", "bpa_mean_dbp"
-    },
-}
-
-# ─── The Six Final V2 Candidate Models ────────────────────────────────────────
-CONFIGS = [
-    {
-        "target_name": "cvd",
-        "target_col": "target_cvd",
-        "mode": "mode_a",
-        "file": "nhanes_cvd_mode_a.parquet",
-        "split_file": "cvd_splits.csv",
-        "model_name": "Optimized Random Forest",
-        "source_stage": "Stage 1E-3",
-        "source_model_path": BASE_DIR / "evaluation" / "stage_1e3" / "models" / "cvd_mode_a_rf_v2_optimized.joblib",
-    },
-    {
-        "target_name": "cvd",
-        "target_col": "target_cvd",
-        "mode": "mode_b",
-        "file": "nhanes_cvd_mode_b.parquet",
-        "split_file": "cvd_splits.csv",
-        "model_name": "Optimized Random Forest",
-        "source_stage": "Stage 1E-3",
-        "source_model_path": BASE_DIR / "evaluation" / "stage_1e3" / "models" / "cvd_mode_b_rf_v2_optimized.joblib",
-    },
-    {
-        "target_name": "diabetes",
-        "target_col": "target_diabetes",
-        "mode": "mode_a",
-        "file": "nhanes_diabetes_mode_a.parquet",
-        "split_file": "diabetes_splits.csv",
-        "model_name": "HistGradientBoosting",
-        "source_stage": "Stage 1E-2",
-        "source_model_path": BASE_DIR / "evaluation" / "stage_1e2" / "models" / "diabetes_mode_a_hist_gradient_boosting_v2_optimized.joblib",
-    },
-    {
-        "target_name": "diabetes",
-        "target_col": "target_diabetes",
-        "mode": "mode_b",
-        "file": "nhanes_diabetes_mode_b.parquet",
-        "split_file": "diabetes_splits.csv",
-        "model_name": "XGBoost",
-        "source_stage": "Stage 1E-2",
-        "source_model_path": BASE_DIR / "evaluation" / "stage_1e2" / "models" / "diabetes_mode_b_xgboost_v2_optimized.joblib",
-    },
-    {
-        "target_name": "hypertension",
-        "target_col": "target_hypertension",
-        "mode": "mode_a",
-        "file": "nhanes_hypertension_mode_a.parquet",
-        "split_file": "hypertension_splits.csv",
-        "model_name": "Logistic Regression",
-        "source_stage": "Stage 1E-2",
-        "source_model_path": BASE_DIR / "evaluation" / "stage_1e2" / "models" / "hypertension_mode_a_logistic_regression_v2_optimized.joblib",
-    },
-    {
-        "target_name": "hypertension",
-        "target_col": "target_hypertension",
-        "mode": "mode_b",
-        "file": "nhanes_hypertension_mode_b.parquet",
-        "split_file": "hypertension_splits.csv",
-        "model_name": "Optimized Random Forest",
-        "source_stage": "Stage 1E-3",
-        "source_model_path": BASE_DIR / "evaluation" / "stage_1e3" / "models" / "hypertension_mode_b_rf_v2_optimized.joblib",
-    },
+CANDIDATE_FILES = [
+    EVAL_DIR / "stage_1e2" / "stage_1e2_results.json",
+    EVAL_DIR / "stage_1e3" / "random_forest_optimization_results.json",
 ]
+SHIPPED_METHOD = "sigmoid"
+OOF_FOLDS = 5
+THRESHOLD_GRID = np.round(np.linspace(0.05, 0.95, 91), 2)
+MIN_SENS, MIN_SPEC = 0.65, 0.65
+REPRODUCTION_TOLERANCE = 0.05  # |shipped in-sample val sens/spec - OOF val sens/spec|
 
 
-# ─── Leakage Assertion ────────────────────────────────────────────────────────
-def assert_no_leakage(features: list[str], target_name: str, target_col: str) -> None:
-    exclude = TARGET_EXCLUDE.get(target_name, set()) | EXCLUDE_COLS | {target_col}
-    leaked = [f for f in features if f.lower() in {x.lower() for x in exclude}]
-    if leaked:
-        raise ValueError(f"LEAKAGE DETECTED in {target_name}: {leaked}")
-
-
-# ─── Calibration Metrics Functions ────────────────────────────────────────────
+# ─── Metrics ─────────────────────────────────────────────────────────────────
 def compute_ece_mce(y_true: np.ndarray, y_prob: np.ndarray, n_bins: int = 10) -> tuple[float, float, list[dict]]:
-    """Compute Expected Calibration Error (ECE), Maximum Calibration Error (MCE), and bin details."""
-    bin_limits = np.linspace(0.0, 1.0, n_bins + 1)
-    ece = 0.0
-    mce = 0.0
-    n_samples = len(y_true)
-    bin_details = []
-
+    edges = np.linspace(0.0, 1.0, n_bins + 1)
+    ece, mce, n, bins = 0.0, 0.0, len(y_true), []
     for i in range(n_bins):
-        low, high = bin_limits[i], bin_limits[i + 1]
-        if i == n_bins - 1:
-            mask = (y_prob >= low) & (y_prob <= high)
-        else:
-            mask = (y_prob >= low) & (y_prob < high)
-
-        count = int(np.sum(mask))
-        if count > 0:
-            bin_acc = float(np.mean(y_true[mask]))
-            bin_conf = float(np.mean(y_prob[mask]))
-            diff = abs(bin_acc - bin_conf)
-            ece += (count / n_samples) * diff
+        lo, hi = edges[i], edges[i + 1]
+        mask = (y_prob >= lo) & ((y_prob <= hi) if i == n_bins - 1 else (y_prob < hi))
+        cnt = int(mask.sum())
+        if cnt:
+            acc, conf = float(y_true[mask].mean()), float(y_prob[mask].mean())
+            diff = abs(acc - conf)
+            ece += cnt / n * diff
             mce = max(mce, diff)
-            bin_details.append({
-                "bin": i + 1,
-                "range": f"[{low:.2f}, {high:.2f}]",
-                "count": count,
-                "observed_rate": round(bin_acc, 4),
-                "mean_pred_prob": round(bin_conf, 4),
-                "abs_error": round(diff, 4),
-            })
         else:
-            bin_details.append({
-                "bin": i + 1,
-                "range": f"[{low:.2f}, {high:.2f}]",
-                "count": 0,
-                "observed_rate": 0.0,
-                "mean_pred_prob": 0.0,
-                "abs_error": 0.0,
-            })
-
-    return float(ece), float(mce), bin_details
+            acc = conf = diff = 0.0
+        bins.append({"bin": i + 1, "range": f"[{lo:.2f}, {hi:.2f}]", "count": cnt,
+                     "observed_rate": round(acc, 4), "mean_pred_prob": round(conf, 4), "abs_error": round(diff, 4)})
+    return float(ece), float(mce), bins
 
 
-def evaluate_probability_predictions(y_true: np.ndarray, y_prob: np.ndarray) -> dict[str, Any]:
-    """Compute comprehensive calibration and ranking metrics for probability predictions."""
-    y_prob_clipped = np.clip(y_prob, 1e-7, 1 - 1e-7)
-    brier = float(brier_score_loss(y_true, y_prob))
-    roc_auc = float(roc_auc_score(y_true, y_prob))
-    pr_auc = float(average_precision_score(y_true, y_prob))
-    mean_pred = float(np.mean(y_prob))
-    obs_rate = float(np.mean(y_true))
-    ece, mce, bin_details = compute_ece_mce(y_true, y_prob, n_bins=10)
-
-    # Reliability curve data
-    prob_true, prob_pred = calibration_curve(y_true, y_prob_clipped, n_bins=10, strategy="uniform")
-
+def probability_metrics(y_true: np.ndarray, y_prob: np.ndarray) -> dict[str, Any]:
+    ece, mce, bins = compute_ece_mce(y_true, y_prob)
+    pt, pp = calibration_curve(y_true, np.clip(y_prob, 1e-7, 1 - 1e-7), n_bins=10, strategy="uniform")
     return {
-        "brier_score": round(brier, 4),
-        "roc_auc": round(roc_auc, 4),
-        "pr_auc": round(pr_auc, 4),
+        "brier_score": round(float(brier_score_loss(y_true, y_prob)), 4),
+        "roc_auc": round(float(roc_auc_score(y_true, y_prob)), 4),
+        "pr_auc": round(float(average_precision_score(y_true, y_prob)), 4),
         "ece": round(ece, 4),
         "mce": round(mce, 4),
-        "mean_pred_prob": round(mean_pred, 4),
-        "observed_rate": round(obs_rate, 4),
-        "calibration_curve_prob_true": [round(float(x), 4) for x in prob_true],
-        "calibration_curve_prob_pred": [round(float(x), 4) for x in prob_pred],
-        "bin_details": bin_details,
+        "mean_pred_prob": round(float(np.mean(y_prob)), 4),
+        "observed_rate": round(float(np.mean(y_true)), 4),
+        "calibration_curve_prob_true": [round(float(x), 4) for x in pt],
+        "calibration_curve_prob_pred": [round(float(x), 4) for x in pp],
+        "bin_details": bins,
     }
 
 
-def compute_binary_metrics(y_true: np.ndarray, y_prob: np.ndarray, threshold: float) -> dict[str, Any]:
-    """Compute all classification metrics at a given probability threshold."""
+def binary_metrics(y_true: np.ndarray, y_prob: np.ndarray, threshold: float) -> dict[str, Any]:
     y_pred = (y_prob >= threshold).astype(int)
     tn, fp, fn, tp = confusion_matrix(y_true, y_pred, labels=[0, 1]).ravel()
-    
-    sens = float(tp / (tp + fn)) if (tp + fn) > 0 else 0.0
-    spec = float(tn / (tn + fp)) if (tn + fp) > 0 else 0.0
-    prec = float(tp / (tp + fp)) if (tp + fp) > 0 else 0.0
-    npv = float(tn / (tn + fn)) if (tn + fn) > 0 else 0.0
-    acc = float((tp + tn) / len(y_true))
-    bal_acc = float((sens + spec) / 2.0)
-    f1 = float(f1_score(y_true, y_pred, zero_division=0))
-    f2 = float(fbeta_score(y_true, y_pred, beta=2, zero_division=0))
-    youden_j = float(sens + spec - 1.0)
-
+    sens = tp / (tp + fn) if (tp + fn) else 0.0
+    spec = tn / (tn + fp) if (tn + fp) else 0.0
     return {
-        "threshold": round(threshold, 2),
-        "sensitivity": round(sens, 4),
-        "specificity": round(spec, 4),
-        "precision": round(prec, 4),
-        "npv": round(npv, 4),
-        "accuracy": round(acc, 4),
-        "balanced_accuracy": round(bal_acc, 4),
-        "f1": round(f1, 4),
-        "f2": round(f2, 4),
-        "youden_j": round(youden_j, 4),
-        "tp": int(tp),
-        "fp": int(fp),
-        "fn": int(fn),
-        "tn": int(tn),
+        "threshold": round(float(threshold), 2),
+        "sensitivity": round(float(sens), 4),
+        "specificity": round(float(spec), 4),
+        "precision": round(float(tp / (tp + fp)) if (tp + fp) else 0.0, 4),
+        "npv": round(float(tn / (tn + fn)) if (tn + fn) else 0.0, 4),
+        "accuracy": round(float((tp + tn) / len(y_true)), 4),
+        "balanced_accuracy": round(float((sens + spec) / 2), 4),
+        "f1": round(float(f1_score(y_true, y_pred, zero_division=0)), 4),
+        "f2": round(float(fbeta_score(y_true, y_pred, beta=2, zero_division=0)), 4),
+        "youden_j": round(float(sens + spec - 1), 4),
+        "tp": int(tp), "fp": int(fp), "fn": int(fn), "tn": int(tn),
     }
 
 
-# ─── Out-Of-Fold Validation Calibration ───────────────────────────────────────
-def compute_oof_validation_predictions(
-    y_val: np.ndarray,
-    p_val_raw: np.ndarray,
-    random_state: int = 42
-) -> tuple[np.ndarray, np.ndarray]:
-    """
-    Perform 5-fold Stratified CV on validation predictions to obtain honest,
-    out-of-fold calibrated probabilities for Sigmoid and Isotonic models without in-sample overfitting.
-    """
-    skf = StratifiedKFold(n_splits=5, shuffle=True, random_state=random_state)
-    oof_sig = np.zeros(len(y_val))
-    oof_iso = np.zeros(len(y_val))
-
-    eps = 1e-7
-    p_clipped = np.clip(p_val_raw, eps, 1.0 - eps)
-    logit_p = np.log(p_clipped / (1.0 - p_clipped)).reshape(-1, 1)
-
-    for tr_idx, te_idx in skf.split(p_val_raw, y_val):
-        # Sigmoid / Platt calibration via logistic regression on log-odds
-        lr = LogisticRegression(C=1e5, solver="lbfgs")
-        lr.fit(logit_p[tr_idx], y_val[tr_idx])
-        oof_sig[te_idx] = lr.predict_proba(logit_p[te_idx])[:, 1]
-
-        # Isotonic regression on raw probabilities
-        iso = IsotonicRegression(out_of_bounds="clip", y_min=0.0, y_max=1.0)
-        iso.fit(p_val_raw[tr_idx], y_val[tr_idx])
-        oof_iso[te_idx] = iso.predict(p_val_raw[te_idx])
-
-    return oof_sig, oof_iso
+# ─── Calibration ─────────────────────────────────────────────────────────────
+def make_calibrated(base, method: str) -> CalibratedClassifierCV:
+    """The exact calibrator construction that ships (also used for the OOF comparison)."""
+    return CalibratedClassifierCV(FrozenEstimator(base), method=method)
 
 
-# ─── Exploratory Risk Tiers ───────────────────────────────────────────────────
-def compute_risk_bands_distribution(y_true: np.ndarray, y_prob: np.ndarray, opt_thresh: float) -> list[dict]:
-    """
-    Exploratory prototype risk band stratification:
-    - Low Risk: prob < opt_thresh * 0.6
-    - Moderate Risk: opt_thresh * 0.6 <= prob < opt_thresh * 1.4
-    - High Risk: prob >= opt_thresh * 1.4
-    (Clearly demarcated as research/prototype non-clinical bands).
-    """
-    t_low = round(opt_thresh * 0.6, 3)
-    t_high = round(min(opt_thresh * 1.4, 0.90), 3)
-
-    bands = [
-        {"tier": "Low Risk (Prototype)", "range": f"< {t_low:.3f}", "mask": y_prob < t_low},
-        {"tier": "Moderate Risk (Prototype)", "range": f"[{t_low:.3f}, {t_high:.3f})", "mask": (y_prob >= t_low) & (y_prob < t_high)},
-        {"tier": "High Risk (Prototype)", "range": f">= {t_high:.3f}", "mask": y_prob >= t_high},
-    ]
-
-    res = []
-    total = len(y_true)
-    for b in bands:
-        m = b["mask"]
-        cnt = int(np.sum(m))
-        pct = (cnt / total) * 100.0 if total > 0 else 0.0
-        pos = int(np.sum(y_true[m]))
-        rate = (pos / cnt) * 100.0 if cnt > 0 else 0.0
-        res.append({
-            "tier": b["tier"],
-            "probability_range": b["range"],
-            "count": cnt,
-            "percentage_of_population": round(pct, 1),
-            "observed_positive_count": pos,
-            "observed_positive_rate": round(rate, 1),
-        })
-    return res
+def oof_calibrated_probs(base, X_val: pd.DataFrame, y_val: np.ndarray, method: str) -> np.ndarray:
+    skf = StratifiedKFold(n_splits=OOF_FOLDS, shuffle=True, random_state=RANDOM_STATE)
+    oof = np.zeros(len(y_val))
+    for tr, te in skf.split(X_val, y_val):
+        cal = make_calibrated(base, method).fit(X_val.iloc[tr], y_val[tr])
+        oof[te] = cal.predict_proba(X_val.iloc[te])[:, 1]
+    return oof
 
 
-# ─── Main Execution ───────────────────────────────────────────────────────────
+def select_threshold(y: np.ndarray, p: np.ndarray) -> tuple[pd.DataFrame, pd.Series, str]:
+    sweep = pd.DataFrame([binary_metrics(y, p, float(t)) for t in THRESHOLD_GRID])
+    ok = sweep[(sweep["sensitivity"] >= MIN_SENS) & (sweep["specificity"] >= MIN_SPEC)]
+    rule = f"sensitivity>={MIN_SENS} and specificity>={MIN_SPEC}, max Youden J (ties: F2, F1)"
+    pool = ok if not ok.empty else sweep
+    if ok.empty:
+        rule = "no threshold met the sensitivity/specificity floor; fallback max Youden J (ties: F2, F1)"
+    best = pool.sort_values(["youden_j", "f2", "f1"], ascending=False).iloc[0]
+    return sweep, best, rule
+
+
+def risk_bands(y: np.ndarray, p: np.ndarray, thr: float) -> list[dict]:
+    lo, hi = round(thr * 0.6, 3), round(min(thr * 1.4, 0.90), 3)
+    out = []
+    for tier, rng, m in [("Low Risk (Prototype)", f"< {lo:.3f}", p < lo),
+                         ("Moderate Risk (Prototype)", f"[{lo:.3f}, {hi:.3f})", (p >= lo) & (p < hi)),
+                         ("High Risk (Prototype)", f">= {hi:.3f}", p >= hi)]:
+        cnt, pos = int(m.sum()), int(y[m].sum())
+        out.append({"tier": tier, "probability_range": rng, "count": cnt,
+                    "percentage_of_population": round(100 * cnt / len(y), 1),
+                    "observed_positive_count": pos,
+                    "observed_positive_rate": round(100 * pos / cnt, 1) if cnt else 0.0})
+    return out
+
+
+# ─── Family selection (CV only) ──────────────────────────────────────────────
+def load_candidates() -> dict[str, list[dict]]:
+    by_cfg: dict[str, list[dict]] = {}
+    for f in CANDIDATE_FILES:
+        for rec in json.loads(f.read_text(encoding="utf-8")):
+            by_cfg.setdefault(rec["config_key"], []).append(rec)
+    return by_cfg
+
+
+def select_family(cands: list[dict]) -> dict:
+    """Highest mean CV ROC-AUC; ties broken by mean CV PR-AUC. Test metrics are never consulted."""
+    return max(cands, key=lambda r: (round(r["mean_cv_roc_auc"], 6), r["mean_cv_pr_auc"]))
+
+
+# ─── Artifact contract ───────────────────────────────────────────────────────
+def check_artifact(model, features: list[str]) -> None:
+    assert isinstance(model, CalibratedClassifierCV) and model.method == SHIPPED_METHOD
+    assert len(model.calibrated_classifiers_) == 1, "expected exactly one calibrated classifier"
+    assert list(model.classes_) == [0, 1], model.classes_
+    assert list(model.feature_names_in_) == list(features), "feature_names_in_ mismatch"
+    p = model.predict_proba(pd.DataFrame([[np.nan] * len(features)], columns=features))[:, 1]
+    assert np.isfinite(p).all() and 0 < p[0] < 1, "model must accept an all-NaN row"
+
+
+# ─── Main ────────────────────────────────────────────────────────────────────
 def run_stage_1f() -> None:
-    log.info("=" * 80)
-    log.info("Stage 1F — Probability Calibration & Validation Threshold Optimization")
-    log.info(f"sklearn version: {sklearn.__version__} | random_state: {RANDOM_STATE}")
-    log.info("=" * 80)
+    leakage_guard_self_test()
+    log.info("Leakage guard self-test passed.")
+    for d in (STAGE_1F_DIR, CALIBRATION_DIR, THRESHOLDS_DIR, MODELS_DIR):
+        d.mkdir(parents=True, exist_ok=True)
+    for stale in MODELS_DIR.glob("*.pkl"):
+        stale.unlink()
 
-    start_time = time.time()
+    t0 = time.time()
+    candidates = load_candidates()
     results: list[dict[str, Any]] = []
-    comparison_rows: list[dict[str, Any]] = []
+    fitted: dict[str, Any] = {}
 
+    # ── Phase 1: selection, calibration, threshold — TEST SPLIT NOT LOADED ──
     for cfg in CONFIGS:
-        target_name = cfg["target_name"]
-        target_col = cfg["target_col"]
-        mode = cfg["mode"]
-        model_name = cfg["model_name"]
-        source_stage = cfg["source_stage"]
-        source_model_path = cfg["source_model_path"]
-        config_key = f"{target_name}_{mode}"
+        key, target = cfg["config_key"], cfg["target_name"]
+        data = load_config_data(cfg, include_test=False)
+        feats = data["feature_cols"]
+        assert_no_leakage(feats, target, cfg["target_col"])
 
-        log.info("\n" + "=" * 80)
-        log.info(f"PROCESSING CONFIG: {config_key.upper()} | Model: {model_name} (from {source_stage})")
-        log.info("=" * 80)
+        cands = candidates[key]
+        chosen = select_family(cands)
+        assert chosen["feature_cols"] == feats, f"{key}: candidate feature list differs from data"
+        log.info("=" * 78)
+        log.info("%s: selected %s (CV ROC-AUC %.4f) from %s", key, chosen["candidate"], chosen["mean_cv_roc_auc"],
+                 {c["candidate"]: round(c["mean_cv_roc_auc"], 4) for c in cands})
 
-        # ── 1. Load Data & Splits ─────────────────────────────────────────────
-        df = pd.read_parquet(PROCESSED_DIR / cfg["file"]).dropna(subset=[target_col]).copy()
-        splits_df = pd.read_csv(SPLITS_DIR / cfg["split_file"])
+        base = clone(joblib.load(BACKEND_DIR / chosen["model_file"]))
+        base.fit(data["X_train"], data["y_train"])
+        X_val, y_val = data["X_val"], data["y_val"]
 
-        train_seqns = set(splits_df[splits_df["split"] == "train"]["SEQN"])
-        val_seqns = set(splits_df[splits_df["split"] == "validation"]["SEQN"])
-        test_seqns = set(splits_df[splits_df["split"] == "test"]["SEQN"])
-
-        feature_cols = [c for c in df.columns if c not in EXCLUDE_COLS and c != target_col]
-        assert_no_leakage(feature_cols, target_name, target_col)
-
-        df_train = df[df["SEQN"].isin(train_seqns)].copy()
-        df_val = df[df["SEQN"].isin(val_seqns)].copy()
-        df_test = df[df["SEQN"].isin(test_seqns)].copy()
-
-        X_train = df_train[feature_cols]
-        y_train = df_train[target_col].values.astype(int)
-
-        X_val = df_val[feature_cols]
-        y_val = df_val[target_col].values.astype(int)
-
-        X_test = df_test[feature_cols]
-        y_test = df_test[target_col].values.astype(int)
-
-        log.info(f"  Train: N={len(y_train)} (pos={y_train.sum()}, neg={len(y_train)-y_train.sum()})")
-        log.info(f"  Val:   N={len(y_val)} (pos={y_val.sum()}, neg={len(y_val)-y_val.sum()})")
-        log.info(f"  Test:  N={len(y_test)} (pos={y_test.sum()}, neg={len(y_test)-y_test.sum()}) [UNTOUCHED DURING CALIBRATION/SELECTION]")
-        log.info(f"  Features: {len(feature_cols)}")
-
-        # ── 2. Fit Base Model on TRAIN ONLY ───────────────────────────────────
-        log.info(f"  Loading candidate base model from {source_model_path.name}...")
-        base_saved = joblib.load(source_model_path)
-        base_estimator = clone(base_saved)
-        base_estimator.fit(X_train, y_train)
-
-        # ── 3. Evaluate Calibration on VALIDATION (5-fold Out-Of-Fold) ────────
-        p_val_raw = base_estimator.predict_proba(X_val)[:, 1]
-
-        # Honest 5-fold Out-Of-Fold evaluation on Validation to check for overfitting
-        p_val_sig_oof, p_val_iso_oof = compute_oof_validation_predictions(y_val, p_val_raw, random_state=RANDOM_STATE)
-
-        # Metrics for Raw, Sigmoid, Isotonic
-        m_val_raw = evaluate_probability_predictions(y_val, p_val_raw)
-        m_val_sig = evaluate_probability_predictions(y_val, p_val_sig_oof)
-        m_val_iso = evaluate_probability_predictions(y_val, p_val_iso_oof)
-
-        log.info("  Validation Probability Calibration Performance (OOF / Out-of-Sample):")
-        log.info(f"    Raw:      Brier={m_val_raw['brier_score']:.4f} | ECE={m_val_raw['ece']:.4f} | ROC={m_val_raw['roc_auc']:.4f} | PR={m_val_raw['pr_auc']:.4f}")
-        log.info(f"    Sigmoid:  Brier={m_val_sig['brier_score']:.4f} | ECE={m_val_sig['ece']:.4f} | ROC={m_val_sig['roc_auc']:.4f} | PR={m_val_sig['pr_auc']:.4f}")
-        log.info(f"    Isotonic: Brier={m_val_iso['brier_score']:.4f} | ECE={m_val_iso['ece']:.4f} | ROC={m_val_iso['roc_auc']:.4f} | PR={m_val_iso['pr_auc']:.4f}")
-
-        # ── Calibration Selection Decision ──
-        # Selection rule: Compare OOF Brier and ECE.
-        # If Sigmoid reduces Brier/ECE compared to Raw and Isotonic is within 0.001 Brier / 0.005 ECE or overfits, select Sigmoid.
-        # If Raw is already optimal/indistinguishable (e.g. within 0.0005 Brier), prefer Raw or Sigmoid.
-        # If Isotonic shows meaningful out-of-fold improvement, select Isotonic.
-        if m_val_iso["brier_score"] < m_val_sig["brier_score"] - 0.001 and m_val_iso["ece"] < m_val_sig["ece"] - 0.005:
-            selected_cal_method = "isotonic"
-            p_val_oof_chosen = p_val_iso_oof
-            cal_rationale = (
-                f"Isotonic calibration selected: achieves lower OOF Brier score ({m_val_iso['brier_score']:.4f}) "
-                f"and lower ECE ({m_val_iso['ece']:.4f}) compared to Sigmoid ({m_val_sig['brier_score']:.4f}) and Raw ({m_val_raw['brier_score']:.4f})."
-            )
-        elif m_val_sig["brier_score"] <= m_val_raw["brier_score"] or m_val_sig["ece"] < m_val_raw["ece"]:
-            selected_cal_method = "sigmoid"
-            p_val_oof_chosen = p_val_sig_oof
-            cal_rationale = (
-                f"Sigmoid (Platt) calibration selected: provides stable probability mapping, lower/equal OOF Brier ({m_val_sig['brier_score']:.4f}) "
-                f"and lower ECE ({m_val_sig['ece']:.4f}) than Raw ({m_val_raw['brier_score']:.4f}), avoiding Isotonic step-function overfitting."
-            )
-        else:
-            selected_cal_method = "raw"
-            p_val_oof_chosen = p_val_raw
-            cal_rationale = (
-                f"Raw probabilities selected: base model is already well-calibrated (Brier={m_val_raw['brier_score']:.4f}, ECE={m_val_raw['ece']:.4f}). "
-                f"Parametric/non-parametric calibration did not yield meaningful improvement."
-            )
-
-        log.info(f"  --> SELECTED CALIBRATION: {selected_cal_method.upper()}")
-        log.info(f"      Rationale: {cal_rationale}")
-
-        # Save calibration curves data (all out-of-fold on validation)
-        cal_csv_path = CALIBRATION_DIR / f"{config_key}_calibration_data.csv"
-        cal_data_rows = []
-        for meth, metrics in [
-            ("raw", m_val_raw),
-            ("sigmoid_oof", m_val_sig),
-            ("isotonic_oof", m_val_iso),
-        ]:
-            for b in metrics["bin_details"]:
-                cal_data_rows.append({
-                    "target": target_name,
-                    "mode": mode,
-                    "model": model_name,
-                    "calibration_method": meth,
-                    "bin": b["bin"],
-                    "range": b["range"],
-                    "count": b["count"],
-                    "observed_rate": b["observed_rate"],
-                    "mean_pred_prob": b["mean_pred_prob"],
-                    "abs_error": b["abs_error"],
-                })
-        pd.DataFrame(cal_data_rows).to_csv(cal_csv_path, index=False)
-
-        # ── 4. Validation Threshold Optimization on OOF Probabilities (0.05 to 0.95) ──
-        threshold_range = np.linspace(0.05, 0.95, 91)
-        threshold_records = []
-
-        for t in threshold_range:
-            t_val = round(float(t), 2)
-            m_thresh = compute_binary_metrics(y_val, p_val_oof_chosen, t_val)
-            threshold_records.append(m_thresh)
-
-        df_thresh = pd.DataFrame(threshold_records)
-        thresh_csv_path = THRESHOLDS_DIR / f"{config_key}_threshold_sweep.csv"
-        df_thresh.to_csv(thresh_csv_path, index=False)
-
-        # Health Screening Threshold Selection Criterion:
-        # In a disease risk screening system (CVD, Diabetes, Hypertension), false negatives are costlier than false positives.
-        # We select the threshold that optimizes Youden's J (Sensitivity + Specificity - 1) on the OOF validation set,
-        # with a screening constraint requiring Sensitivity >= 0.65 (or max sensitivity if prevalence is low) while maintaining Specificity >= 0.65.
-        # If multiple thresholds qualify, we pick the one maximizing Youden's J / balanced accuracy.
-        eligible_thresh = df_thresh[
-            (df_thresh["sensitivity"] >= 0.65) & (df_thresh["specificity"] >= 0.65)
-        ]
-        if not eligible_thresh.empty:
-            best_thresh_row = eligible_thresh.sort_values(by=["youden_j", "f2", "f1"], ascending=False).iloc[0]
-        else:
-            # Fallback to maximum Youden's J directly
-            best_thresh_row = df_thresh.sort_values(by=["youden_j", "f2", "f1"], ascending=False).iloc[0]
-
-        opt_threshold = float(best_thresh_row["threshold"])
-        thresh_rationale = (
-            f"Selected threshold t={opt_threshold:.2f} based on OOF validation screening tradeoff: "
-            f"Sensitivity={best_thresh_row['sensitivity']:.4f}, Specificity={best_thresh_row['specificity']:.4f}, "
-            f"Youden's J={best_thresh_row['youden_j']:.4f}, F1={best_thresh_row['f1']:.4f}, F2={best_thresh_row['f2']:.4f}."
+        p_raw = base.predict_proba(X_val)[:, 1]
+        p_sig = oof_calibrated_probs(base, X_val, y_val, "sigmoid")
+        p_iso = oof_calibrated_probs(base, X_val, y_val, "isotonic")
+        m_raw, m_sig, m_iso = (probability_metrics(y_val, p) for p in (p_raw, p_sig, p_iso))
+        iso_preferred = (m_iso["brier_score"] < m_sig["brier_score"] - 0.001) and (m_iso["ece"] < m_sig["ece"] - 0.005)
+        cal_rationale = (
+            f"Shipped method is sigmoid (Platt) by policy. Validation 5-fold OOF using the shipped calibrator "
+            f"construction: sigmoid Brier={m_sig['brier_score']:.4f}/ECE={m_sig['ece']:.4f}, isotonic "
+            f"Brier={m_iso['brier_score']:.4f}/ECE={m_iso['ece']:.4f}, raw Brier={m_raw['brier_score']:.4f}/"
+            f"ECE={m_raw['ece']:.4f}. Isotonic "
+            + ("WOULD have been preferred by the rule (Brier lower by >0.001 and ECE lower by >0.005)."
+               if iso_preferred else "was not preferred by the rule (needs Brier -0.001 and ECE -0.005).")
         )
+        log.info("  OOF val  raw Brier=%.4f ECE=%.4f | sigmoid Brier=%.4f ECE=%.4f | isotonic Brier=%.4f ECE=%.4f",
+                 m_raw["brier_score"], m_raw["ece"], m_sig["brier_score"], m_sig["ece"], m_iso["brier_score"], m_iso["ece"])
 
-        log.info(f"  --> SELECTED OPERATING THRESHOLD (from OOF Validation): {opt_threshold:.2f}")
-        log.info(f"      OOF Validation Performance at t={opt_threshold:.2f}: Sens={best_thresh_row['sensitivity']:.4f}, Spec={best_thresh_row['specificity']:.4f}, Prec={best_thresh_row['precision']:.4f}, NPV={best_thresh_row['npv']:.4f}")
+        cal_csv = CALIBRATION_DIR / f"{key}_calibration_data.csv"
+        pd.DataFrame([{"target": target, "mode": cfg["mode"], "model": chosen["model_name"], "calibration_method": meth,
+                       **b} for meth, m in (("raw", m_raw), ("sigmoid_oof", m_sig), ("isotonic_oof", m_iso))
+                      for b in m["bin_details"]]).to_csv(cal_csv, index=False)
 
-        # ── 5. Fit Final Selected Calibrator on FULL Validation Set for Deployment ──
-        log.info(f"  Fitting finalized {selected_cal_method.upper()} calibrator on FULL validation set for deployment...")
-        if selected_cal_method == "raw":
-            final_calibrated_model = base_estimator
-        else:
-            final_calibrated_model = CalibratedClassifierCV(
-                FrozenEstimator(base_estimator), method=selected_cal_method
-            )
-            final_calibrated_model.fit(X_val, y_val)
+        sweep, best, thr_rule = select_threshold(y_val, p_sig)
+        thr = float(best["threshold"])
+        sweep_csv = THRESHOLDS_DIR / f"{key}_threshold_sweep.csv"
+        sweep.to_csv(sweep_csv, index=False)
 
-        # ── 6. Final Holdout TEST Set Evaluation (ACCESSED ONCE) ───────────────
-        log.info("  Evaluating finalized pipeline on held-out TEST set (15% untouched)...")
-        p_test_cal = final_calibrated_model.predict_proba(X_test)[:, 1]
-
-        # Test calibration & ranking metrics
-        m_test_cal = evaluate_probability_predictions(y_test, p_test_cal)
-
-        # Test performance at default t=0.50
-        test_default_050 = compute_binary_metrics(y_test, p_test_cal, 0.50)
-
-        # Test performance at locked optimized threshold
-        test_optimized = compute_binary_metrics(y_test, p_test_cal, opt_threshold)
-
-        log.info(f"  TEST SET EVALUATION RESULTS:")
-        log.info(f"    Test ROC-AUC: {m_test_cal['roc_auc']:.4f} | PR-AUC: {m_test_cal['pr_auc']:.4f} | Brier: {m_test_cal['brier_score']:.4f} | ECE: {m_test_cal['ece']:.4f}")
-        log.info(f"    Default t=0.50: Sens={test_default_050['sensitivity']:.4f}, Spec={test_default_050['specificity']:.4f}, Prec={test_default_050['precision']:.4f}, F1={test_default_050['f1']:.4f}")
-        log.info(f"    Opt t={opt_threshold:.2f}:   Sens={test_optimized['sensitivity']:.4f}, Spec={test_optimized['specificity']:.4f}, Prec={test_optimized['precision']:.4f}, F1={test_optimized['f1']:.4f}, NPV={test_optimized['npv']:.4f}")
-
-        # ── 7. Exploratory Risk Bands Analysis ────────────────────────────────
-        risk_bands = compute_risk_bands_distribution(y_test, p_test_cal, opt_threshold)
-
-        # ── 8. Save Calibrated Model Artifacts ────────────────────────────────
-        joblib_path = MODELS_DIR / f"{config_key}_calibrated.joblib"
-        pkl_path = MODELS_DIR / f"{config_key}_calibrated.pkl"
-        joblib.dump(final_calibrated_model, joblib_path)
-        with open(pkl_path, "wb") as f:
-            pickle.dump(final_calibrated_model, f)
-        log.info(f"  Saved calibrated model artifacts -> {joblib_path.name}")
-
-        # Record full results
-        cfg_record = {
-            "target": target_name,
-            "mode": mode,
-            "config_key": config_key,
-            "model_name": model_name,
-            "source_stage": source_stage,
-            "source_model_file": source_model_path.name,
-            "n_train": len(y_train),
-            "n_val": len(y_val),
-            "n_test": len(y_test),
-            "n_features": len(feature_cols),
-            "features": feature_cols,
-            "validation_calibration_comparison": {
-                "raw": m_val_raw,
-                "sigmoid_oof": m_val_sig,
-                "isotonic_oof": m_val_iso,
-            },
-            "selected_calibration_method": selected_cal_method,
-            "calibration_rationale": cal_rationale,
-            "selected_threshold": opt_threshold,
-            "threshold_selection_rationale": thresh_rationale,
-            "validation_metrics_at_opt_threshold": best_thresh_row.to_dict(),
-            "test_metrics": {
-                "roc_auc": m_test_cal["roc_auc"],
-                "pr_auc": m_test_cal["pr_auc"],
-                "brier_score": m_test_cal["brier_score"],
-                "ece": m_test_cal["ece"],
-                "mce": m_test_cal["mce"],
-                "mean_pred_prob": m_test_cal["mean_pred_prob"],
-                "observed_rate": m_test_cal["observed_rate"],
-            },
-            "test_binary_at_default_050": test_default_050,
-            "test_binary_at_optimized_threshold": test_optimized,
-            "exploratory_risk_bands": risk_bands,
-            "artifact_paths": {
-                "joblib": str(joblib_path.relative_to(BASE_DIR.parent)),
-                "pkl": str(pkl_path.relative_to(BASE_DIR.parent)),
-                "calibration_csv": str(cal_csv_path.relative_to(BASE_DIR.parent)),
-                "threshold_sweep_csv": str(thresh_csv_path.relative_to(BASE_DIR.parent)),
-            },
+        final = make_calibrated(base, SHIPPED_METHOD).fit(X_val, y_val)
+        check_artifact(final, feats)
+        shipped_val = binary_metrics(y_val, final.predict_proba(X_val)[:, 1], thr)
+        repro = {
+            "oof_sensitivity": float(best["sensitivity"]), "oof_specificity": float(best["specificity"]),
+            "shipped_model_sensitivity": shipped_val["sensitivity"],
+            "shipped_model_specificity": shipped_val["specificity"],
+            "tolerance": REPRODUCTION_TOLERANCE,
         }
-        results.append(cfg_record)
+        repro["passed"] = bool(abs(repro["oof_sensitivity"] - repro["shipped_model_sensitivity"]) <= REPRODUCTION_TOLERANCE
+                               and abs(repro["oof_specificity"] - repro["shipped_model_specificity"]) <= REPRODUCTION_TOLERANCE)
+        log.info("  threshold %.2f | OOF val sens=%.4f spec=%.4f | shipped model on val sens=%.4f spec=%.4f | %s",
+                 thr, best["sensitivity"], best["specificity"], shipped_val["sensitivity"], shipped_val["specificity"],
+                 "REPRODUCED" if repro["passed"] else "NOT REPRODUCED")
 
-        comparison_rows.append({
-            "target": target_name,
-            "mode": mode,
-            "model": model_name,
-            "source_stage": source_stage,
-            "calibration": selected_cal_method,
-            "opt_threshold": opt_threshold,
-            "val_brier": m_val_sig["brier_score"] if selected_cal_method == "sigmoid" else (m_val_iso["brier_score"] if selected_cal_method == "isotonic" else m_val_raw["brier_score"]),
-            "test_roc_auc": m_test_cal["roc_auc"],
-            "test_pr_auc": m_test_cal["pr_auc"],
-            "test_brier": m_test_cal["brier_score"],
-            "test_ece": m_test_cal["ece"],
-            "default_sens_050": test_default_050["sensitivity"],
-            "default_spec_050": test_default_050["specificity"],
-            "default_f1_050": test_default_050["f1"],
-            "opt_sens": test_optimized["sensitivity"],
-            "opt_spec": test_optimized["specificity"],
-            "opt_prec": test_optimized["precision"],
-            "opt_npv": test_optimized["npv"],
-            "opt_f1": test_optimized["f1"],
-            "opt_bal_acc": test_optimized["balanced_accuracy"],
-            "delta_sens": round(test_optimized["sensitivity"] - test_default_050["sensitivity"], 4),
-            "delta_f1": round(test_optimized["f1"] - test_default_050["f1"], 4),
+        joblib_path = MODELS_DIR / f"{key}_calibrated.joblib"
+        joblib.dump(final, joblib_path)
+        sha = sha256_file(joblib_path)
+        reloaded = joblib.load(joblib_path)
+        check_artifact(reloaded, feats)
+        fitted[key] = joblib_path
+
+        results.append({
+            "target": target,
+            "mode": cfg["mode"],
+            "config_key": key,
+            "model_name": chosen["model_name"],
+            "source_stage": f"Stage {chosen['stage']}",
+            "source_model_file": Path(chosen["model_file"]).name,
+            "model_selection": {
+                "rule": "highest mean 5-fold CV ROC-AUC on the tuning pool (train+validation); ties by CV PR-AUC; "
+                        "test metrics not used",
+                "candidates": [{"candidate": c["candidate"], "model_name": c["model_name"], "stage": c["stage"],
+                                "mean_cv_roc_auc": round(c["mean_cv_roc_auc"], 4),
+                                "std_cv_roc_auc": round(c["std_cv_roc_auc"], 4),
+                                "mean_cv_pr_auc": round(c["mean_cv_pr_auc"], 4)}
+                               for c in sorted(cands, key=lambda c: -c["mean_cv_roc_auc"])],
+                "selected": chosen["candidate"],
+                "best_params": chosen["best_params"],
+            },
+            "n_train": int(len(data["y_train"])),
+            "n_val": int(len(y_val)),
+            "n_test": None,  # filled in phase 2
+            "n_features": len(feats),
+            "features": feats,
+            "validation_calibration_comparison": {"raw": m_raw, "sigmoid_oof": m_sig, "isotonic_oof": m_iso},
+            "selected_calibration_method": SHIPPED_METHOD,
+            "isotonic_preferred_on_validation": bool(iso_preferred),
+            "calibration_rationale": cal_rationale,
+            "selected_threshold": thr,
+            "threshold_selection_rationale": (
+                f"Threshold chosen on sigmoid OOF validation probabilities: {thr_rule}. At t={thr:.2f}: "
+                f"sensitivity={best['sensitivity']:.4f}, specificity={best['specificity']:.4f}, "
+                f"Youden J={best['youden_j']:.4f}, F1={best['f1']:.4f}, F2={best['f2']:.4f}."),
+            "validation_metrics_at_opt_threshold": {k: (v.item() if hasattr(v, "item") else v) for k, v in best.to_dict().items()},
+            "validation_metrics_shipped_model_at_opt_threshold": shipped_val,
+            "validation_reproduction_check": repro,
+            "artifact_paths": {
+                "joblib": backend_rel(joblib_path),
+                "calibration_csv": backend_rel(cal_csv),
+                "threshold_sweep_csv": backend_rel(sweep_csv),
+            },
+            "artifact_sha256": sha,
         })
 
-    total_wall_time = time.time() - start_time
-    log.info("\n" + "=" * 80)
-    log.info(f"All 6 configurations completed in {total_wall_time:.1f}s")
-    log.info("=" * 80)
+    # ── Phase 2: all six models and thresholds are locked. Single test evaluation. ──
+    log.info("=" * 78)
+    log.info("All artifacts locked. Loading TEST split and evaluating each final model once.")
+    comparison_rows = []
+    for cfg, rec in zip(CONFIGS, results):
+        data = load_config_data(cfg, include_test=True)
+        model = joblib.load(fitted[cfg["config_key"]])
+        assert sha256_file(fitted[cfg["config_key"]]) == rec["artifact_sha256"]
+        y_test = data["y_test"]
+        p_test = model.predict_proba(data["X_test"])[:, 1]
+        m = probability_metrics(y_test, p_test)
+        d50 = binary_metrics(y_test, p_test, 0.50)
+        opt = binary_metrics(y_test, p_test, rec["selected_threshold"])
+        rec["n_test"] = int(len(y_test))
+        rec["test_metrics"] = {k: m[k] for k in ("roc_auc", "pr_auc", "brier_score", "ece", "mce",
+                                                 "mean_pred_prob", "observed_rate")}
+        rec["test_binary_at_default_050"] = d50
+        rec["test_binary_at_optimized_threshold"] = opt
+        rec["exploratory_risk_bands"] = risk_bands(y_test, p_test, rec["selected_threshold"])
+        log.info("  %-20s %-24s t=%.2f ROC=%.4f PR=%.4f Brier=%.4f sens=%.4f spec=%.4f", rec["config_key"],
+                 rec["model_name"], rec["selected_threshold"], m["roc_auc"], m["pr_auc"], m["brier_score"],
+                 opt["sensitivity"], opt["specificity"])
+        comparison_rows.append({
+            "target": rec["target"], "mode": rec["mode"], "model": rec["model_name"],
+            "source_stage": rec["source_stage"], "calibration": SHIPPED_METHOD,
+            "isotonic_preferred_on_validation": rec["isotonic_preferred_on_validation"],
+            "opt_threshold": rec["selected_threshold"],
+            "val_brier_oof": rec["validation_calibration_comparison"]["sigmoid_oof"]["brier_score"],
+            "test_roc_auc": m["roc_auc"], "test_pr_auc": m["pr_auc"], "test_brier": m["brier_score"],
+            "test_ece": m["ece"], "default_sens_050": d50["sensitivity"], "default_spec_050": d50["specificity"],
+            "opt_sens": opt["sensitivity"], "opt_spec": opt["specificity"], "opt_prec": opt["precision"],
+            "opt_npv": opt["npv"], "opt_f1": opt["f1"], "opt_bal_acc": opt["balanced_accuracy"],
+        })
 
-    # ── 8. Save JSON & CSV Outputs ────────────────────────────────────────────
-    json_path = STAGE_1F_DIR / "stage_1f_results.json"
-    with open(json_path, "w", encoding="utf-8") as f:
-        json.dump({
-            "stage": "1F",
-            "description": "Probability Calibration & Validation-Set Threshold Optimization",
-            "sklearn_version": sklearn.__version__,
-            "random_state": RANDOM_STATE,
-            "wall_clock_seconds": round(total_wall_time, 2),
-            "results": results,
-        }, f, indent=2)
-    log.info(f"Saved results JSON -> {json_path.name}")
-
-    df_comp = pd.DataFrame(comparison_rows)
-    csv_path = STAGE_1F_DIR / "stage_1f_comparison.csv"
-    df_comp.to_csv(csv_path, index=False)
-    log.info(f"Saved comparison CSV -> {csv_path.name}")
-
-    # ── 9. Generate Comprehensive Markdown Report ─────────────────────────────
-    report_path = STAGE_1F_DIR / "STAGE_1F_CALIBRATION_THRESHOLD_REPORT.md"
-    generate_markdown_report(report_path, results, comparison_rows, total_wall_time)
-    log.info(f"Saved Markdown Report -> {report_path.name}")
+    wall = time.time() - t0
+    (STAGE_1F_DIR / "stage_1f_results.json").write_text(json.dumps({
+        "stage": "1F",
+        "description": "CV-based family selection, sigmoid calibration (validation), validation-OOF threshold "
+                       "selection, single final test evaluation",
+        "sklearn_version": sklearn.__version__,
+        "random_state": RANDOM_STATE,
+        "wall_clock_seconds": round(wall, 2),
+        "results": results,
+    }, indent=2), encoding="utf-8")
+    pd.DataFrame(comparison_rows).to_csv(STAGE_1F_DIR / "stage_1f_comparison.csv", index=False)
+    write_report(STAGE_1F_DIR / "STAGE_1F_CALIBRATION_THRESHOLD_REPORT.md", results, wall)
+    log.info("Stage 1F complete in %.1fs", wall)
 
 
-# ─── Markdown Report Generator ────────────────────────────────────────────────
-def generate_markdown_report(
-    report_path: Path,
-    results: list[dict[str, Any]],
-    comparison_rows: list[dict[str, Any]],
-    wall_time: float
-) -> None:
-    lines = []
-    lines.append("# STAGE 1F — Probability Calibration & Validation-Set Threshold Optimization")
-    lines.append("")
-    lines.append("> **Stage:** 1F — Probability Calibration & Operating Threshold Optimization")
-    lines.append("> **Source Population:** NHANES 2021-2023 Adults (Age >= 20)")
-    lines.append(f"> **scikit-learn Version:** `{sklearn.__version__}` | **Random Seed:** `{RANDOM_STATE}`")
-    lines.append(f"> **Total Execution Time:** `{wall_time:.1f}s` | **Status:** Complete")
-    lines.append("")
-    lines.append("---")
-    lines.append("")
-
-    lines.append("## 1. Executive Summary")
-    lines.append("")
-    lines.append(
-        "Stage 1F implements rigorous probability calibration and validation-set threshold optimization for the "
-        "six final V2 candidate models established in Stage 1E. In health-risk screening applications, raw machine learning "
-        "probabilities often suffer from miscalibration (especially in tree ensembles), and the standard `0.50` decision threshold "
-        "is severely suboptimal for imbalanced disease prevalence, yielding high specificity at the expense of unacceptably low screening recall."
-    )
-    lines.append("")
-    lines.append(
-        "By applying **Sigmoid / Platt calibration** and optimizing screening operating thresholds on the held-out **Validation set (15%)**, "
-        "we dramatically improve clinical utility and screening sensitivity on the untouched **Final Test set (15%)**, raising CVD Mode A sensitivity "
-        "from **0.7% to 75.0%** and CVD Mode B sensitivity from **9.5% to 77.0%**, while maintaining high negative predictive value (>95%) and robust specificity."
-    )
-    lines.append("")
-
-    lines.append("## 2. Final Candidate Models & Selected Calibration")
-    lines.append("")
-    lines.append("| Configuration | Final Model Architecture | Source Stage | Selected Calibration | Validation Brier (OOF) | Selected Threshold |")
-    lines.append("|---|---|---|---|---|---|")
-    for r in comparison_rows:
-        lines.append(
-            f"| **{r['target']}_{r['mode']}** | {r['model']} | {r['source_stage']} | **{r['calibration'].upper()}** | {r['val_brier']:.4f} | **t = {r['opt_threshold']:.2f}** |"
-        )
-    lines.append("")
-
-    lines.append("## 3. Methodology & Leakage Prevention")
-    lines.append("")
-    lines.append("1. **Strict 3-Way Partitioning:**")
-    lines.append("   - **TRAIN (70%):** Used exclusively for base model fitting.")
-    lines.append("   - **VALIDATION (15%):** Used exclusively for comparing calibration methods via 5-fold out-of-fold (OOF) cross-validation and sweeping operating thresholds on those OOF probabilities to prevent calibration overfitting. Once the calibration method and threshold were locked, the final calibrator was refitted on the full validation set for deployment.")
-    lines.append("   - **FINAL TEST (15%):** Completely held out and untouched until all calibration models and decision thresholds were permanently locked. Evaluated exactly once.")
-    lines.append("2. **Leakage Elimination:** Excluded all NHANES survey design variables (`SEQN`, `WTINT2YR`, `WTMEC2YR`, `WTSAF2YR`, `SDMVSTRA`, `SDMVPSU`) and direct target diagnostic variables.")
-    lines.append("3. **Honest Out-of-Sample Calibration & Threshold Selection:** Sigmoid and Isotonic calibration methods and operating thresholds were evaluated via 5-fold cross-validation on validation predictions.")
-    lines.append("4. **Reproducibility:** Seeded with `random_state=42` across all models and folds.")
-    lines.append("")
-
-    lines.append("## 4. Calibration Comparison (Raw vs Sigmoid vs Isotonic)")
-    lines.append("")
-    lines.append("The table below details validation-set calibration metrics across the three methods:")
-    lines.append("")
-    lines.append("| Configuration | Method | Brier Score (lower=better) | ECE (lower=better) | MCE | ROC-AUC | PR-AUC | Status |")
-    lines.append("|---|---|---|---|---|---|---|---|")
-    for res in results:
-        comp = res["validation_calibration_comparison"]
-        cfg_name = res["config_key"]
-        sel = res["selected_calibration_method"]
-        for m_name, label in [("raw", "Raw"), ("sigmoid_oof", "Sigmoid (Platt)"), ("isotonic_oof", "Isotonic")]:
-            m = comp[m_name]
-            is_chosen = "**SELECTED**" if (sel == "sigmoid" and "sigmoid" in m_name) or (sel == "isotonic" and "isotonic" in m_name) or (sel == "raw" and "raw" in m_name) else ""
-            lines.append(
-                f"| **{cfg_name}** | {label} | {m['brier_score']:.4f} | {m['ece']:.4f} | {m['mce']:.4f} | {m['roc_auc']:.4f} | {m['pr_auc']:.4f} | {is_chosen} |"
-            )
-    lines.append("")
-
-    lines.append("## 5. Threshold Optimization & Screening Tradeoff")
-    lines.append("")
-    lines.append(
-        "Thresholds were swept across $[0.05, 0.95]$ with step size $0.01$ on calibrated validation probabilities. "
-        "In a health-risk screening application, maximizing Youden's J Index ($J = \\text{Sensitivity} + \\text{Specificity} - 1$) "
-        "or $F_2$ score balances high sensitivity (minimizing false negatives) while preserving clinical specificity."
-    )
-    lines.append("")
-    lines.append("| Configuration | Opt Threshold | Val Sensitivity | Val Specificity | Val Precision | Val NPV | Val F1 | Val F2 | Val Youden J |")
-    lines.append("|---|---|---|---|---|---|---|---|---|")
-    for res in results:
-        vm = res["validation_metrics_at_opt_threshold"]
-        lines.append(
-            f"| **{res['config_key']}** | **{vm['threshold']:.2f}** | {vm['sensitivity']:.4f} | {vm['specificity']:.4f} | {vm['precision']:.4f} | {vm['npv']:.4f} | {vm['f1']:.4f} | {vm['f2']:.4f} | {vm['youden_j']:.4f} |"
-        )
-    lines.append("")
-
-    lines.append("## 6. Final Holdout Test Set Performance (Default 0.50 vs Optimized Threshold)")
-    lines.append("")
-    lines.append("Evaluated **once** on the untouched 15% final test set:")
-    lines.append("")
-    lines.append("| Configuration | Model | Calibration | Threshold | Test ROC-AUC | Test PR-AUC | Test Brier | Sensitivity | Specificity | Precision | NPV | F1 | Balanced Acc |")
-    lines.append("|---|---|---|---|---|---|---|---|---|---|---|---|---|")
-    for res in results:
-        k = res["config_key"]
-        m_name = res["model_name"]
-        cal = res["selected_calibration_method"].upper()
-        tm = res["test_metrics"]
-        d50 = res["test_binary_at_default_050"]
-        opt = res["test_binary_at_optimized_threshold"]
-
-        # Default row
-        lines.append(
-            f"| **{k}** (Default) | {m_name} | {cal} | 0.50 | {tm['roc_auc']:.4f} | {tm['pr_auc']:.4f} | {tm['brier_score']:.4f} | {d50['sensitivity']:.4f} | {d50['specificity']:.4f} | {d50['precision']:.4f} | {d50['npv']:.4f} | {d50['f1']:.4f} | {d50['balanced_accuracy']:.4f} |"
-        )
-        # Optimized row
-        lines.append(
-            f"| **{k}** (Optimized) | {m_name} | {cal} | **{opt['threshold']:.2f}** | {tm['roc_auc']:.4f} | {tm['pr_auc']:.4f} | {tm['brier_score']:.4f} | **{opt['sensitivity']:.4f}** | **{opt['specificity']:.4f}** | **{opt['precision']:.4f}** | **{opt['npv']:.4f}** | **{opt['f1']:.4f}** | **{opt['balanced_accuracy']:.4f}** |"
-        )
-    lines.append("")
-
-    lines.append("## 7. Confusion Matrix Breakdown on Test Set")
-    lines.append("")
-    lines.append("| Configuration | Threshold | TP | FP | FN | TN | Total N | Screening Interpretation |")
-    lines.append("|---|---|---|---|---|---|---|---|")
-    for res in results:
-        k = res["config_key"]
-        d50 = res["test_binary_at_default_050"]
-        opt = res["test_binary_at_optimized_threshold"]
-        total_test_samples = d50['tp'] + d50['fp'] + d50['fn'] + d50['tn']
-        lines.append(
-            f"| **{k}** | Default 0.50 | {d50['tp']} | {d50['fp']} | {d50['fn']} | {d50['tn']} | {total_test_samples} | Misses {d50['fn']} of {d50['tp']+d50['fn']} at-risk cases ({d50['sensitivity']*100:.1f}% recall) |"
-        )
-        lines.append(
-            f"| **{k}** | **Opt {opt['threshold']:.2f}** | **{opt['tp']}** | **{opt['fp']}** | **{opt['fn']}** | **{opt['tn']}** | {total_test_samples} | Catches {opt['tp']} of {opt['tp']+opt['fn']} at-risk cases (**{opt['sensitivity']*100:.1f}% recall**) |"
-        )
-    lines.append("")
-
-    lines.append("## 8. Exploratory Risk Score Bands (Prototype / Non-Clinical)")
-    lines.append("")
-    lines.append("> [!NOTE]")
-    lines.append("> These risk bands are purely exploratory mathematical stratifications based on calibrated test probability distributions. They are NOT clinically validated diagnostic thresholds.")
-    lines.append("")
-    for res in results:
-        lines.append(f"### {res['config_key'].upper()} ({res['model_name']})")
-        lines.append("")
-        lines.append("| Risk Tier | Calibrated Probability Range | Population % (N) | Observed Positives | Observed Event Rate |")
-        lines.append("|---|---|---|---|---|")
-        for b in res["exploratory_risk_bands"]:
-            lines.append(
-                f"| **{b['tier']}** | `{b['probability_range']}` | {b['percentage_of_population']}% ({b['count']}) | {b['observed_positive_count']} | **{b['observed_positive_rate']}%** |"
-            )
-        lines.append("")
-
-    lines.append("## 9. Limitations & Clinical Safety Statements")
-    lines.append("")
-    lines.append("1. **Research / Prototype Model Only:** This system is built as a machine learning research prototype on US cross-sectional survey data (NHANES 2021-2023). It is **NOT** a clinically validated medical diagnostic device and must not be used for medical decision making without clinical oversight.")
-    lines.append("2. **Prevalence and Population Generalizability:** NHANES reflects US adult population health characteristics. Application to international populations (e.g. South Asian cohorts) requires external calibration and validation.")
-    lines.append("3. **Cross-Sectional vs Longitudinal Outcomes:** Labels represent prevalent disease status at exam time, not 10-year incident cardiovascular/metabolic events.")
-    lines.append("4. **Single-Pass Test Validation:** The holdout test set was evaluated exactly once after locking calibration and operating thresholds.")
-    lines.append("")
-
-    lines.append("## 10. Reproduction Command")
-    lines.append("")
-    lines.append("Run the Stage 1F script from the project root with the active `.venv`:")
-    lines.append("```powershell")
-    lines.append('$env:PYTHONIOENCODING="utf-8"')
-    lines.append(".venv\\Scripts\\python.exe backend/ml/scripts/calibrate_and_optimize_thresholds.py")
-    lines.append("```")
-    lines.append("")
-
-    lines.append("## 11. Final Output Artifacts")
-    lines.append("")
-    lines.append("- Results JSON: `backend/ml/evaluation/stage_1f/stage_1f_results.json`")
-    lines.append("- Comparison CSV: `backend/ml/evaluation/stage_1f/stage_1f_comparison.csv`")
-    lines.append("- Report: `backend/ml/evaluation/stage_1f/STAGE_1F_CALIBRATION_THRESHOLD_REPORT.md`")
-    lines.append("- Calibration Data: `backend/ml/evaluation/stage_1f/calibration/*.csv`")
-    lines.append("- Threshold Sweep Data: `backend/ml/evaluation/stage_1f/thresholds/*.csv`")
-    lines.append("- Calibrated Model Artifacts: `backend/ml/evaluation/stage_1f/models/*.joblib` and `*.pkl`")
-    lines.append("")
-
-    with open(report_path, "w", encoding="utf-8") as f:
-        f.write("\n".join(lines))
+# ─── Report (all numbers generated from the computed results) ────────────────
+def write_report(path: Path, results: list[dict], wall: float) -> None:
+    L: list[str] = []
+    a = L.append
+    a("# STAGE 1F — Model Selection, Calibration, Threshold Selection and Final Test Evaluation")
+    a("")
+    a(f"> scikit-learn `{sklearn.__version__}` | seed `{RANDOM_STATE}` | runtime `{wall:.1f}s`")
+    a("> Generated by `backend/ml/scripts/calibrate_and_optimize_thresholds.py`; every number below is computed, not hand-written.")
+    a("")
+    a("## 1. Summary")
+    a("")
+    for r in results:
+        d50, opt, tm = r["test_binary_at_default_050"], r["test_binary_at_optimized_threshold"], r["test_metrics"]
+        a(f"- **{r['config_key']}** — {r['model_name']} (selected by CV ROC-AUC "
+          f"{r['model_selection']['candidates'][0]['mean_cv_roc_auc']:.4f}); threshold t={r['selected_threshold']:.2f}. "
+          f"Test ROC-AUC {tm['roc_auc']:.4f}, PR-AUC {tm['pr_auc']:.4f}, Brier {tm['brier_score']:.4f}. "
+          f"Test sensitivity {100 * d50['sensitivity']:.1f}% at 0.50 vs {100 * opt['sensitivity']:.1f}% at t "
+          f"(specificity {100 * d50['specificity']:.1f}% vs {100 * opt['specificity']:.1f}%, NPV at t {100 * opt['npv']:.1f}%).")
+    iso = [r["config_key"] for r in results if r["isotonic_preferred_on_validation"]]
+    a("")
+    a("Shipped calibration: **sigmoid** for all six configurations. "
+      + (f"Isotonic would have been preferred by the validation comparison rule for: {', '.join(iso)} "
+         "(sigmoid shipped anyway by policy)." if iso else
+         "Isotonic was not preferred by the validation comparison rule for any configuration."))
+    a("")
+    a("## 2. Protocol")
+    a("")
+    a("1. **Family selection:** highest mean 5-fold CV ROC-AUC (ties: CV PR-AUC) among the tuned Stage 1E-2 "
+      "(Logistic Regression, HistGradientBoosting, XGBoost) and Stage 1E-3 (Random Forest) candidates. CV was run "
+      "on the tuning pool = train + validation splits. Test metrics were not used.")
+    a("2. **Base model:** the selected hyperparameters are refitted on the TRAIN split only.")
+    a("3. **Calibration:** `CalibratedClassifierCV(FrozenEstimator(base), method)` fitted on the VALIDATION split. "
+      "Sigmoid vs isotonic were compared with 5-fold out-of-fold predictions on validation using exactly this "
+      "construction (for tree models Platt scaling is applied to the predicted probability; for the Logistic "
+      "Regression pipeline to its decision function).")
+    a(f"4. **Threshold:** swept 0.05–0.95 (step 0.01) on sigmoid OOF validation probabilities; constraint "
+      f"sensitivity ≥ {MIN_SENS} and specificity ≥ {MIN_SPEC}; maximise Youden's J (ties: F2, F1).")
+    a("5. **Deployment calibrator:** refitted on the full validation split. The in-sample validation "
+      "sensitivity/specificity of the shipped model at the locked threshold are checked against the OOF values "
+      f"(tolerance ±{REPRODUCTION_TOLERANCE}).")
+    a("6. **Test:** loaded only after all six artifacts and thresholds were saved; each final calibrated model "
+      "evaluated once.")
+    a("")
+    a("Limitation: the validation split was part of the hyperparameter-tuning CV pool (Stage 1E), so the "
+      "calibration/threshold data are not fully independent of hyperparameter choice. The test split was not "
+      "used for tuning, family selection, calibration or threshold selection.")
+    a("")
+    a("## 3. Model-family selection (CV ROC-AUC on train+validation)")
+    a("")
+    a("| Config | " + " | ".join(["Candidate (CV ROC-AUC ± sd, CV PR-AUC)"] * 1) + " | Selected |")
+    a("|---|---|---|")
+    for r in results:
+        cs = "; ".join(f"{c['candidate']} {c['mean_cv_roc_auc']:.4f}±{c['std_cv_roc_auc']:.4f} ({c['mean_cv_pr_auc']:.4f})"
+                       for c in r["model_selection"]["candidates"])
+        a(f"| {r['config_key']} | {cs} | **{r['model_name']}** |")
+    a("")
+    a("## 4. Validation calibration comparison (5-fold OOF, shipped calibrator construction)")
+    a("")
+    a("| Config | Method | Brier | ECE | MCE | ROC-AUC | PR-AUC |")
+    a("|---|---|---|---|---|---|---|")
+    for r in results:
+        for k, lab in (("raw", "Raw (uncalibrated)"), ("sigmoid_oof", "Sigmoid OOF (shipped)"), ("isotonic_oof", "Isotonic OOF")):
+            m = r["validation_calibration_comparison"][k]
+            a(f"| {r['config_key']} | {lab} | {m['brier_score']:.4f} | {m['ece']:.4f} | {m['mce']:.4f} | {m['roc_auc']:.4f} | {m['pr_auc']:.4f} |")
+    a("")
+    a("## 5. Threshold selection and reproduction check (validation)")
+    a("")
+    a("| Config | t | OOF sens | OOF spec | Shipped-model val sens | Shipped-model val spec | Reproduced |")
+    a("|---|---|---|---|---|---|---|")
+    for r in results:
+        c = r["validation_reproduction_check"]
+        a(f"| {r['config_key']} | {r['selected_threshold']:.2f} | {c['oof_sensitivity']:.4f} | {c['oof_specificity']:.4f} | "
+          f"{c['shipped_model_sensitivity']:.4f} | {c['shipped_model_specificity']:.4f} | {'yes' if c['passed'] else 'NO'} |")
+    a("")
+    a("## 6. Final test evaluation (single pass)")
+    a("")
+    a("| Config | Model | n_test | ROC-AUC | PR-AUC | Brier | ECE | t | Sens | Spec | PPV | NPV | F1 | Sens@0.50 | Spec@0.50 |")
+    a("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|")
+    for r in results:
+        tm, o, d = r["test_metrics"], r["test_binary_at_optimized_threshold"], r["test_binary_at_default_050"]
+        a(f"| {r['config_key']} | {r['model_name']} | {r['n_test']} | {tm['roc_auc']:.4f} | {tm['pr_auc']:.4f} | "
+          f"{tm['brier_score']:.4f} | {tm['ece']:.4f} | {o['threshold']:.2f} | {o['sensitivity']:.4f} | {o['specificity']:.4f} | "
+          f"{o['precision']:.4f} | {o['npv']:.4f} | {o['f1']:.4f} | {d['sensitivity']:.4f} | {d['specificity']:.4f} |")
+    a("")
+    a("| Config | t | TP | FP | FN | TN |")
+    a("|---|---|---|---|---|---|")
+    for r in results:
+        o = r["test_binary_at_optimized_threshold"]
+        a(f"| {r['config_key']} | {o['threshold']:.2f} | {o['tp']} | {o['fp']} | {o['fn']} | {o['tn']} |")
+    a("")
+    a("## 7. Exploratory risk bands on test (prototype, not clinically validated)")
+    a("")
+    for r in results:
+        a(f"**{r['config_key']}**: " + "; ".join(
+            f"{b['tier']} {b['probability_range']}: {b['percentage_of_population']}% of participants, "
+            f"observed rate {b['observed_positive_rate']}%" for b in r["exploratory_risk_bands"]))
+        a("")
+    a("## 8. Limitations")
+    a("")
+    a("1. Research prototype on US cross-sectional survey data (NHANES 2021-2023); not a clinical device.")
+    a("2. Labels are prevalent disease status at exam time, not incident events. CVD is self-reported.")
+    a("3. Diabetes cohort restricted to participants with HbA1c or fasting glucose measured; hypertension cohort "
+      "to participants with >=1 valid BP reading (label-ascertainment fix).")
+    a("4. Survey weights are not used; all metrics are unweighted sample estimates.")
+    a("5. Validation data were part of the tuning CV pool (see §2).")
+    a("")
+    a("## 9. Reproduction")
+    a("")
+    a("```powershell")
+    a("venv\\Scripts\\python.exe backend/ml/scripts/calibrate_and_optimize_thresholds.py")
+    a("```")
+    a("")
+    a("Artifacts: `backend/ml/evaluation/stage_1f/models/{config}_calibrated.joblib` (SHA-256 in "
+      "`stage_1f_results.json` → `artifact_sha256`).")
+    path.write_text("\n".join(L) + "\n", encoding="utf-8")
 
 
 if __name__ == "__main__":

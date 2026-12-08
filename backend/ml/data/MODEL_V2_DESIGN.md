@@ -100,6 +100,16 @@ flowchart TD
 
 ## 2. Exact Target Definitions & Cohort Prevalence
 
+> [!IMPORTANT]
+> **As implemented (label-ascertainment cohort restriction).** Participants without HbA1c *and* without fasting
+> glucose could only be diabetes-positive by self-report, and participants without any valid BP reading could only
+> be hypertension-positive by self-report, so missingness leaked label information (diabetes prevalence 13.7% when
+> glycaemic labs were missing vs 19.2% when present; hypertension 36.8% vs 44.7%). The diabetes cohort is therefore
+> restricted to participants with HbA1c or fasting glucose measured (N = 5,769, prevalence 19.15%) and the
+> hypertension cohort to participants with >= 1 valid oscillometric BP reading (N = 5,863, prevalence 44.65%).
+> CVD (self-report only) is unrestricted (N = 7,807, prevalence 12.58%). Prevalence figures quoted below for the
+> unrestricted population are historical. See `backend/ml/data/interim/audit/nhanes_target_construction.json`.
+
 All targets are evaluated on the adult population (**N = 7,809 adults aged 20+**) in NHANES 2021–2023.
 
 ### 2.1 Model 1 Target: Hard Cardiovascular Disease (Documented History)
@@ -363,6 +373,14 @@ The dashboard and any exported reports **must** include the following (or equiva
 
 ## 7. Calibration Strategy
 
+> [!IMPORTANT]
+> **As implemented (supersedes the table below).** Every shipped model uses **sigmoid (Platt) calibration**:
+> `CalibratedClassifierCV(FrozenEstimator(base), method="sigmoid")` fitted on the validation split (base model fitted
+> on the training split). Sigmoid vs isotonic were compared on validation with 5-fold out-of-fold predictions using
+> that exact calibrator construction; sigmoid ships by policy and the Stage 1F report states per configuration whether
+> isotonic would have been preferred. **Survey weights are not used in calibration** (or anywhere else); all
+> probabilities and metrics are unweighted.
+
 Each sub-model's raw predicted probability is calibrated before use in the aggregation formula.
 
 | Step | Method | When Applied |
@@ -415,6 +433,10 @@ Any metric comparison between NHANES-trained model predictions and ICMR outcome 
 ---
 
 ## 9. Survey-Weight Strategy
+
+> [!IMPORTANT]
+> **As implemented:** no survey weights are used in training, calibration, threshold selection or evaluation.
+> The weight columns are carried in the processed parquet files but excluded from predictors.
 
 > [!NOTE]
 > Survey weights are **not implemented** in Stage 1B or Stage 1C data preparation. This section documents the intended methodological approach for Stage 2 (model training).
@@ -475,6 +497,11 @@ Blood test report → Feature router:
 
 ### 11.3 Missingness Handling for Lab Features
 
+> [!IMPORTANT]
+> **As implemented (supersedes the plan below):** no MICE / IterativeImputer and no missing-indicator columns.
+> Logistic Regression and Random Forest use `SimpleImputer(strategy="median")` inside the sklearn Pipeline (fitted on
+> training data only); HistGradientBoosting and XGBoost use native NaN handling. The processed parquet files keep NaN.
+
 Fasting biomarkers (Fasting Glucose, Triglycerides, LDL) are present in only ~41% of the NHANES adult sample due to CDC randomised fasting sub-sampling. In Stage 1C, missing lab values will be handled via:
 
 - **IterativeImputer (MICE)** for laboratory continuous variables (Tier 1: total cholesterol, HDL, creatinine, BUN, hemoglobin, WBC).
@@ -486,6 +513,18 @@ The imputation strategy will be validated programmatically in Stage 1C before us
 ---
 
 ## 12. Data Split Strategy
+
+> [!IMPORTANT]
+> **As implemented (supersedes the diagram below):**
+> - One participant-level split per disease, stratified on the **target only** (not age/sex), `random_state=42`,
+>   70/15/15, written by `benchmark_models.py` (which refuses to overwrite existing split files unless
+>   `--regenerate-splits` is passed). Mode A and Mode B share the split. Cohort sizes: CVD 7,807, diabetes 5,769,
+>   hypertension 5,863.
+> - **Hyperparameters were NOT tuned on the training split alone:** RandomizedSearchCV with 5-fold stratified CV ran on
+>   train + validation (Stages 1E-2/1E-3). The model family per configuration is the candidate with the highest mean
+>   CV ROC-AUC. The selected configuration is then refitted on train only; the sigmoid calibrator and the operating
+>   threshold use the validation split (which was therefore also part of the tuning CV pool).
+> - The test split is used exactly once, after all six calibrated artifacts and thresholds are locked (Stage 1F).
 
 ```mermaid
 flowchart LR

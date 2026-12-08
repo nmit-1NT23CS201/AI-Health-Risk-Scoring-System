@@ -1,8 +1,17 @@
+> [!WARNING]
+> **SUPERSEDED (pipeline re-run, 2026-12).** This hand-written report describes the PREVIOUS pipeline run. The
+> data pipeline and models were rebuilt after an audit (activity units PAD790U/PAD810U, ALQ121 77/99 codes,
+> diabetes/hypertension cohort restriction for label ascertainment, CV-only model-family selection, calibrator-matched
+> OOF threshold selection, SHAP background from the training split). Cohort sizes, splits, selected models,
+> thresholds and all metrics quoted below are no longer current. Current sources of truth:
+> `backend/ml/evaluation/stage_1f/stage_1f_results.json`, `STAGE_1F_CALIBRATION_THRESHOLD_REPORT.md`,
+> `backend/ml/evaluation/stage_1g/shap_global_values.csv`, and `docs/ml-pipeline-and-evaluation.md`.
+
 # Phase 1 — Model Performance Investigation (Frozen V2, NHANES 2021–2023)
 
 > **Status:** diagnostic audit and Phase 2 experiment plan. No model, dataset, script, API or frontend file was changed.
 > **Test-set quarantine:** every number computed for this report uses only the `train` and `validation` splits. The `test` split rows are dropped right after loading (asserted in code). Test metrics shown in §1 are the **static published Stage 1F values** copied from `stage_1f_results.json`; they were not recomputed.
-> **Reproduce:** `.\.venv\Scripts\python.exe backend/ml/experiments/scripts/diagnostics_phase1.py` → `backend/ml/experiments/results/phase1_diagnostics.json` (all raw numbers below come from that file plus one lipid check, §3.3).
+> **Reproduce:** `venv\Scripts\python.exe backend/ml/experiments/scripts/diagnostics_phase1.py` → `backend/ml/experiments/results/phase1_diagnostics.json` (all raw numbers below come from that file plus one lipid check, §3.3).
 
 Conventions: "base" is the Stage 1F estimator unwrapped from `CalibratedClassifierCV → FrozenEstimator`, refit by Stage 1F on `train` only. "Calibrated" is the full artifact; its sigmoid was fit on `validation`, so **calibrated-on-validation metrics are in-sample and are not used as evidence of calibration quality**. Validation sizes are 1,171 / 1,171 / 1,170 rows, with 147 / 208 / 500 positives (CVD / Diabetes / Hypertension).
 

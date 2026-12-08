@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { motion } from "framer-motion";
-import { AlertCircle, BarChart3, RotateCcw } from "lucide-react";
+import { AlertCircle, BarChart3, Info, RotateCcw } from "lucide-react";
 import { getModelMetrics } from "@/lib/api";
 import { SPRING } from "@/lib/motion";
 import type { Disease, ModelConfigMetrics, ModelMetricsResponse } from "@/lib/types";
@@ -54,15 +54,57 @@ const GROUPS: { title: string; rows: Row[] }[] = [
 const fmt = (n: number, d = 4) => n.toFixed(d);
 
 function Delta({ row, a, b }: { row: Row; a: number; b: number }) {
-  if (row.better === "none") return <span className="delta flat">—</span>;
+  if (row.better === "none") {
+    return (
+      <span className="delta flat">
+        <span aria-hidden="true">—</span>
+        <span className="sr-only">not compared</span>
+      </span>
+    );
+  }
   const d = b - a;
-  if (Math.abs(d) < 0.00005) return <span className="delta flat">0.0000</span>;
+  if (Math.abs(d) < 0.00005) {
+    return (
+      <span className="delta flat">
+        0.0000 <span className="delta-tag">same</span>
+      </span>
+    );
+  }
   const improved = row.better === "higher" ? d > 0 : d < 0;
+  // Direction is spelled out in text (not only colour); for lower-is-better metrics a negative
+  // difference is the improvement.
   return (
-    <span className={`delta ${improved ? "up" : "down"}`} title={improved ? "Mode B is better on this metric" : "Mode A is better on this metric"}>
+    <span className={`delta ${improved ? "up" : "down"}`}>
       {d > 0 ? "+" : "−"}
-      {Math.abs(d).toFixed(4)}
+      {Math.abs(d).toFixed(4)} <span className="delta-tag">{improved ? "B better" : "A better"}</span>
     </span>
+  );
+}
+
+/** Row header with a keyboard/touch-reachable explanation of the metric (replaces a title-only tooltip). */
+function MetricLabel({ row, scopeId }: { row: Row; scopeId: string }) {
+  const [open, setOpen] = useState(false);
+  const hintId = `hint-${scopeId}-${row.key}`;
+  return (
+    <>
+      <span className="metric-label">
+        {row.label}
+        <button
+          type="button"
+          className="info"
+          aria-label={`About ${row.label}`}
+          aria-expanded={open}
+          aria-controls={hintId}
+          onClick={() => setOpen((o) => !o)}
+        >
+          <Info size={13} aria-hidden />
+        </button>
+      </span>
+      <span id={hintId} className={open ? "metric-hint" : "sr-only"}>
+        {row.hint}
+        {row.better === "higher" ? " Higher is better." : ""}
+      </span>
+    </>
   );
 }
 
@@ -95,7 +137,9 @@ function DiseasePanel({
         <table className="perf-table">
           <thead>
             <tr>
-              <th scope="col" />
+              <th scope="col">
+                <span className="sr-only">Metric</span>
+              </th>
               <th scope="col">
                 <span className="mode-badge">Mode A</span>
               </th>
@@ -103,13 +147,14 @@ function DiseasePanel({
                 <span className="mode-badge">Mode B</span>
               </th>
               <th scope="col" className="dcol">
-                B − A
+                <span aria-hidden="true">B − A</span>
+                <span className="sr-only">Difference, Mode B minus Mode A</span>
               </th>
             </tr>
           </thead>
           <tbody>
             {GROUPS.map((g) => (
-              <PerfGroup key={g.title} title={g.title} rows={g.rows} a={a} b={b} />
+              <PerfGroup key={g.title} scopeId={meta.id} title={g.title} rows={g.rows} a={a} b={b} />
             ))}
           </tbody>
         </table>
@@ -118,7 +163,19 @@ function DiseasePanel({
   );
 }
 
-function PerfGroup({ title, rows, a, b }: { title: string; rows: Row[]; a: ModelConfigMetrics; b: ModelConfigMetrics }) {
+function PerfGroup({
+  scopeId,
+  title,
+  rows,
+  a,
+  b,
+}: {
+  scopeId: string;
+  title: string;
+  rows: Row[];
+  a: ModelConfigMetrics;
+  b: ModelConfigMetrics;
+}) {
   return (
     <>
       <tr className="group-row">
@@ -132,8 +189,8 @@ function PerfGroup({ title, rows, a, b }: { title: string; rows: Row[]; a: Model
         const d = r.digits ?? 4;
         return (
           <tr key={r.key}>
-            <th scope="row" title={r.hint}>
-              {r.label}
+            <th scope="row">
+              <MetricLabel row={r} scopeId={scopeId} />
             </th>
             <td className="num">{fmt(av, d)}</td>
             <td className="num">{fmt(bv, d)}</td>
@@ -152,42 +209,57 @@ export default function ModelPerformanceView() {
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      setData(await getModelMetrics());
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Could not load evaluation results.");
-    } finally {
-      setLoading(false);
-    }
+  // Async part only (state is set after the request settles), so it can run from the mount effect.
+  const fetchMetrics = useCallback(() => {
+    return getModelMetrics()
+      .then(
+        (metrics) => {
+          setData(metrics);
+          setError(null);
+        },
+        (e: unknown) => {
+          setData(null); // never show stale numbers next to an error
+          setError(e instanceof Error ? e.message : "Could not load evaluation results.");
+        },
+      )
+      .finally(() => setLoading(false));
   }, []);
 
   useEffect(() => {
-    void load();
-  }, [load]);
+    void fetchMetrics();
+  }, [fetchMetrics]);
 
-  const pairs = useMemo(() => {
+  function retry() {
+    setLoading(true);
+    setError(null);
+    setData(null);
+    void fetchMetrics();
+  }
+
+  const panels = useMemo(() => {
     if (!data) return null;
-    const find = (d: Disease, m: "A" | "B") => Object.values(data.configs).find((c) => c.disease === d && c.mode === m);
-    const out = DISEASES.map((meta) => ({ meta, a: find(meta.id, "A"), b: find(meta.id, "B") }));
-    return out.every((p) => p.a && p.b) ? (out as { meta: (typeof DISEASES)[number]; a: ModelConfigMetrics; b: ModelConfigMetrics }[]) : null;
+    const configs = Object.values(data.configs);
+    const find = (d: Disease, m: "A" | "B") => configs.find((c) => c.disease === d && c.mode === m);
+    return DISEASES.map((meta) => ({ meta, a: find(meta.id, "A"), b: find(meta.id, "B") }));
   }, [data]);
 
-  // Trade-off summary derived from the numbers themselves, never asserted.
+  const pairs = useMemo(
+    () =>
+      (panels ?? []).filter((p): p is { meta: (typeof DISEASES)[number]; a: ModelConfigMetrics; b: ModelConfigMetrics } =>
+        Boolean(p.a && p.b),
+      ),
+    [panels],
+  );
+
+  // Trade-off summary derived from the numbers themselves (complete Mode A / Mode B pairs only), never asserted.
   const summary = useMemo(() => {
-    if (!pairs) return null;
+    if (pairs.length === 0) return null;
     const total = pairs.length;
     const bAuc = pairs.filter((p) => p.b.test_metrics.roc_auc > p.a.test_metrics.roc_auc).length;
-    const bPr = pairs.filter((p) => p.b.test_metrics.pr_auc > p.a.test_metrics.pr_auc).length;
     const aSens = pairs.filter(
       (p) => p.a.test_binary_at_locked_threshold.sensitivity > p.b.test_binary_at_locked_threshold.sensitivity,
     ).length;
-    const aBacc = pairs.filter(
-      (p) => p.a.test_binary_at_locked_threshold.balanced_accuracy > p.b.test_binary_at_locked_threshold.balanced_accuracy,
-    ).length;
-    return { total, bAuc, bPr, aSens, aBacc };
+    return { total, bAuc, aSens };
   }, [pairs]);
 
   return (
@@ -207,7 +279,7 @@ export default function ModelPerformanceView() {
           <div>
             <strong>{error}</strong>
             <div>
-              <button type="button" className="btn-ghost" style={{ marginTop: 8 }} onClick={() => void load()}>
+              <button type="button" className="btn-ghost" style={{ marginTop: 8 }} onClick={retry}>
                 <RotateCcw size={13} /> Try again
               </button>
             </div>
@@ -216,7 +288,8 @@ export default function ModelPerformanceView() {
       )}
 
       {loading && (
-        <div className="stack" aria-busy>
+        <div className="stack" aria-busy="true">
+          <span className="sr-only">Loading evaluation results…</span>
           {[0, 1].map((i) => (
             <div className="glass perf-card" key={i}>
               <div className="skeleton sk-title" />
@@ -228,8 +301,9 @@ export default function ModelPerformanceView() {
         </div>
       )}
 
-      {data && pairs && summary && (
+      {!loading && panels && (
         <div className="stack">
+          {summary && (
           <section className="glass callout tradeoff" aria-label="Mode A versus Mode B">
             <div className="callout-head">
               <BarChart3 size={18} />
@@ -237,7 +311,7 @@ export default function ModelPerformanceView() {
             </div>
             <p>
               Adding laboratory results (Mode B) improved how well the models rank people by risk in {summary.bAuc} of{" "}
-              {summary.total} conditions. At the screening thresholds, however, Mode A flagged more people who have the
+              {summary.total} condition{summary.total === 1 ? "" : "s"}. At the screening thresholds, however, Mode A flagged more people who have the
               condition in {summary.aSens} of {summary.total}. Better ranking does not automatically mean more cases are
               caught, so the right mode depends on whether catching more cases or limiting false alarms matters more.
             </p>
@@ -245,13 +319,33 @@ export default function ModelPerformanceView() {
               These are offline evaluation results for a research prototype, not clinical validation.
             </p>
           </section>
-          {pairs.map((p) => (
-            <DiseasePanel key={p.meta.id} meta={p.meta} a={p.a} b={p.b} />
-          ))}
+          )}
+          {panels.map((p) =>
+            p.a && p.b ? (
+              <DiseasePanel key={p.meta.id} meta={p.meta} a={p.a} b={p.b} />
+            ) : (
+              <div key={p.meta.id} className="glass perf-card">
+                <div className="card-top">
+                  <div>
+                    <h3 className="disease-name">{p.meta.title}</h3>
+                    <div className="disease-sub">{p.meta.sub}</div>
+                  </div>
+                </div>
+                <div className="banner banner-info" role="status">
+                  <Info size={16} aria-hidden />
+                  <span>
+                    Evaluation results for{" "}
+                    {!p.a && !p.b ? "Mode A and Mode B" : !p.a ? "Mode A" : "Mode B"} are not available for this
+                    condition, so the comparison cannot be shown.
+                  </span>
+                </div>
+              </div>
+            ),
+          )}
 
           <p className="disclaimer-line">
-            Teal and amber in the “B − A” column show whether Mode B is better or worse than Mode A on that metric (for
-            Brier score and calibration error, lower is better).
+            The “B − A” column states which mode is better on each metric (“B better” / “A better”, also shown in teal
+            and amber). For Brier score and calibration error lower is better, so a negative difference favours Mode B.
           </p>
         </div>
       )}

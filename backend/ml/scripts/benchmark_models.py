@@ -1,59 +1,69 @@
 """
 benchmark_models.py
 ===================
-Stage 1D — Model Benchmarking & Honest Baselines
+Stage 1D — Participant-level splits + untuned baseline benchmark (VALIDATION ONLY)
 
-This script performs participant-level splitting, trains baseline ML models across
-6 dataset/mode configurations, computes metrics on validation and final test sets,
-generates feature importance logs, creates visualizations, and saves all outputs.
+1. Frozen splits. For each target a 70/15/15 participant-level split stratified on the
+   target (seed 42) is written to
+       backend/ml/data/processed/nhanes_2021_2023/splits/{target}_splits.csv
+   (columns: SEQN, target_{target}, split in {train, validation, test}).
+   Existing split files are NEVER overwritten unless ``--regenerate-splits`` is passed.
+   If a split file is missing it is created. Every run verifies that the split files
+   cover exactly the rows of the processed parquet files.
 
-USAGE:
-    python backend/ml/scripts/benchmark_models.py
+2. Baselines. Untuned Logistic Regression / Random Forest / HistGradientBoosting
+   (default and class-balanced) are fitted on TRAIN and reported on VALIDATION only.
+   The test split is not loaded by this script. These baselines are descriptive;
+   the final model family is selected in Stage 1F by cross-validated ROC-AUC of the
+   tuned candidates from Stages 1E-2/1E-3 (never by test metrics).
+
+USAGE (repo root):
+    venv\\Scripts\\python.exe backend/ml/scripts/benchmark_models.py
+    venv\\Scripts\\python.exe backend/ml/scripts/benchmark_models.py --regenerate-splits
 """
 
 from __future__ import annotations
 
+import argparse
 import json
 import logging
-import os
 import sys
 from pathlib import Path
 
-# Ensure project root is in sys.path
 project_root = Path(__file__).resolve().parents[3]
 if str(project_root) not in sys.path:
     sys.path.insert(0, str(project_root))
 
 import joblib
+import matplotlib
 import numpy as np
 import pandas as pd
-import matplotlib
-matplotlib.use('Agg')
-import matplotlib.pyplot as plt
+import sklearn
 
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+from sklearn.calibration import calibration_curve
+from sklearn.ensemble import HistGradientBoostingClassifier, RandomForestClassifier
+from sklearn.impute import SimpleImputer
+from sklearn.inspection import permutation_importance
+from sklearn.linear_model import LogisticRegression
+from sklearn.metrics import precision_recall_curve, roc_curve
 from sklearn.model_selection import train_test_split
 from sklearn.pipeline import Pipeline
-from sklearn.impute import SimpleImputer
 from sklearn.preprocessing import StandardScaler
-from sklearn.linear_model import LogisticRegression
-from sklearn.ensemble import RandomForestClassifier, HistGradientBoostingClassifier
-from sklearn.inspection import permutation_importance
-from sklearn.metrics import (
-    roc_auc_score,
-    average_precision_score,
-    accuracy_score,
-    precision_score,
-    recall_score,
-    f1_score,
-    brier_score_loss,
-    log_loss,
-    confusion_matrix,
-    roc_curve,
-    precision_recall_curve,
-)
-from sklearn.calibration import calibration_curve
 
-# Configure logging
+from backend.ml.scripts.pipeline_common import (
+    CONFIGS,
+    OUTPUTS_DIR,
+    PROCESSED_DIR,
+    RANDOM_STATE,
+    SPLITS_DIR,
+    TARGETS,
+    load_config_data,
+    repo_rel,
+    validation_metrics,
+)
+
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
@@ -62,389 +72,166 @@ logging.basicConfig(
 )
 log = logging.getLogger("benchmark_models")
 
-# Define directories
-PROCESSED_DIR = Path("backend/ml/data/processed/nhanes_2021_2023")
-SPLITS_DIR = PROCESSED_DIR / "splits"
-OUTPUT_DIR = Path("backend/outputs/model_v2_baseline")
+OUTPUT_DIR = OUTPUTS_DIR / "model_v2_baseline"
 MODELS_DIR = OUTPUT_DIR / "models"
 FI_DIR = OUTPUT_DIR / "feature_importance"
 
-SPLITS_DIR.mkdir(parents=True, exist_ok=True)
-OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-MODELS_DIR.mkdir(parents=True, exist_ok=True)
-FI_DIR.mkdir(parents=True, exist_ok=True)
 
-# Survey metadata & identifier columns to exclude from predictors
-EXCLUDE_COLS = ["SEQN", "WTINT2YR", "WTMEC2YR", "WTSAF2YR", "SDMVSTRA", "SDMVPSU"]
-TARGET_COLS = ["target_cvd", "target_diabetes", "target_hypertension"]
-
-CONFIGS = [
-    {"target_name": "cvd", "target_col": "target_cvd", "mode": "mode_a", "file": "nhanes_cvd_mode_a.parquet"},
-    {"target_name": "cvd", "target_col": "target_cvd", "mode": "mode_b", "file": "nhanes_cvd_mode_b.parquet"},
-    {"target_name": "diabetes", "target_col": "target_diabetes", "mode": "mode_a", "file": "nhanes_diabetes_mode_a.parquet"},
-    {"target_name": "diabetes", "target_col": "target_diabetes", "mode": "mode_b", "file": "nhanes_diabetes_mode_b.parquet"},
-    {"target_name": "hypertension", "target_col": "target_hypertension", "mode": "mode_a", "file": "nhanes_hypertension_mode_a.parquet"},
-    {"target_name": "hypertension", "target_col": "target_hypertension", "mode": "mode_b", "file": "nhanes_hypertension_mode_b.parquet"},
-]
+# ─── Splits ──────────────────────────────────────────────────────────────────
+def _split_frame(target: str) -> pd.DataFrame:
+    tcol = f"target_{target}"
+    df = pd.read_parquet(PROCESSED_DIR / f"nhanes_{target}_mode_a.parquet").dropna(subset=[tcol])
+    seqns = df[["SEQN", tcol]]
+    train, temp = train_test_split(seqns, test_size=0.30, random_state=RANDOM_STATE, stratify=seqns[tcol])
+    val, test = train_test_split(temp, test_size=0.50, random_state=RANDOM_STATE, stratify=temp[tcol])
+    out = pd.DataFrame({"SEQN": df["SEQN"].to_numpy(), tcol: df[tcol].to_numpy(), "split": "train"})
+    out.loc[out["SEQN"].isin(val["SEQN"]), "split"] = "validation"
+    out.loc[out["SEQN"].isin(test["SEQN"]), "split"] = "test"
+    return out
 
 
-def get_models():
-    """Return dictionary of models to benchmark."""
-    models = {
-        "logistic_regression": Pipeline([
-            ("imputer", SimpleImputer(strategy="median")),
-            ("scaler", StandardScaler()),
-            ("clf", LogisticRegression(max_iter=1000, random_state=42))
-        ]),
-        "logistic_regression_balanced": Pipeline([
-            ("imputer", SimpleImputer(strategy="median")),
-            ("scaler", StandardScaler()),
-            ("clf", LogisticRegression(max_iter=1000, class_weight="balanced", random_state=42))
-        ]),
-        "random_forest": Pipeline([
-            ("imputer", SimpleImputer(strategy="median")),
-            ("clf", RandomForestClassifier(n_estimators=100, random_state=42))
-        ]),
-        "random_forest_balanced": Pipeline([
-            ("imputer", SimpleImputer(strategy="median")),
-            ("clf", RandomForestClassifier(n_estimators=100, class_weight="balanced", random_state=42))
-        ]),
-        "hist_gradient_boosting": HistGradientBoostingClassifier(random_state=42),
-        "hist_gradient_boosting_balanced": HistGradientBoostingClassifier(class_weight="balanced", random_state=42),
-    }
-    return models
+def ensure_splits(regenerate: bool) -> dict[str, dict[str, int]]:
+    """Create missing split files; overwrite existing ones only when ``regenerate`` is True."""
+    SPLITS_DIR.mkdir(parents=True, exist_ok=True)
+    summary: dict[str, dict[str, int]] = {}
+    for target in TARGETS:
+        path = SPLITS_DIR / f"{target}_splits.csv"
+        if path.exists() and not regenerate:
+            log.info("Split file exists, NOT overwriting (pass --regenerate-splits to rebuild): %s", repo_rel(path))
+        else:
+            if path.exists():
+                log.warning("--regenerate-splits: overwriting %s", repo_rel(path))
+            _split_frame(target).to_csv(path, index=False)
+            log.info("Wrote %s", repo_rel(path))
+        splits = pd.read_csv(path)
+        # Coverage check: every processed row of BOTH modes must have exactly one split.
+        for mode in ("mode_a", "mode_b"):
+            tcol = f"target_{target}"
+            df = pd.read_parquet(PROCESSED_DIR / f"nhanes_{target}_{mode}.parquet").dropna(subset=[tcol])
+            if set(df["SEQN"]) != set(splits["SEQN"]) or splits["SEQN"].duplicated().any():
+                raise RuntimeError(
+                    f"{path.name} does not match nhanes_{target}_{mode}.parquet "
+                    "(processed data changed?). Re-run with --regenerate-splits deliberately."
+                )
+        summary[target] = {k: int(v) for k, v in splits["split"].value_counts().items()}
+        log.info("  %s: %s", target, summary[target])
+    return summary
 
 
-def compute_metrics(y_true, y_prob, threshold=0.50):
-    """Compute classification metrics."""
-    y_pred = (y_prob >= threshold).astype(int)
-    cm = confusion_matrix(y_true, y_pred, labels=[0, 1])
-    tn, fp, fn, tp = cm.ravel()
-    
-    acc = accuracy_score(y_true, y_pred)
-    prec = precision_score(y_true, y_pred, zero_division=0)
-    rec = recall_score(y_true, y_pred, zero_division=0)
-    f1 = f1_score(y_true, y_pred, zero_division=0)
-    spec = tn / (tn + fp) if (tn + fp) > 0 else 0.0
-    
-    roc_auc = roc_auc_score(y_true, y_prob)
-    pr_auc = average_precision_score(y_true, y_prob)
-    brier = brier_score_loss(y_true, y_prob)
-    logloss = log_loss(y_true, y_prob)
-    
+# ─── Baselines ───────────────────────────────────────────────────────────────
+def get_models() -> dict:
+    def lr(cw=None):
+        return Pipeline([("imputer", SimpleImputer(strategy="median")), ("scaler", StandardScaler()),
+                         ("clf", LogisticRegression(max_iter=2000, class_weight=cw, random_state=RANDOM_STATE))])
+
+    def rf(cw=None):
+        return Pipeline([("imputer", SimpleImputer(strategy="median")),
+                         ("clf", RandomForestClassifier(n_estimators=300, class_weight=cw, n_jobs=-1,
+                                                        random_state=RANDOM_STATE))])
+
     return {
-        "roc_auc": roc_auc,
-        "pr_auc": pr_auc,
-        "accuracy": acc,
-        "precision": prec,
-        "recall": rec,
-        "f1": f1,
-        "specificity": spec,
-        "brier": brier,
-        "log_loss": logloss,
-        "tn": int(tn),
-        "fp": int(fp),
-        "fn": int(fn),
-        "tp": int(tp),
-        "mean_pred_prob": float(np.mean(y_prob)),
-        "observed_pos_rate": float(np.mean(y_true)),
+        "logistic_regression": lr(),
+        "logistic_regression_balanced": lr("balanced"),
+        "random_forest": rf(),
+        "random_forest_balanced": rf("balanced"),
+        "hist_gradient_boosting": HistGradientBoostingClassifier(random_state=RANDOM_STATE),
+        "hist_gradient_boosting_balanced": HistGradientBoostingClassifier(class_weight="balanced",
+                                                                          random_state=RANDOM_STATE),
     }
 
 
-def extract_feature_importance(model, model_name, feature_names, X_val, y_val):
-    """Extract or compute feature importances."""
-    if "logistic_regression" in model_name:
-        clf = model.named_steps["clf"]
-        coefs = np.abs(clf.coef_[0])
-        df_fi = pd.DataFrame({"feature": feature_names, "importance": coefs})
-    elif "random_forest" in model_name:
-        clf = model.named_steps["clf"]
-        importances = clf.feature_importances_
-        df_fi = pd.DataFrame({"feature": feature_names, "importance": importances})
-    elif "hist_gradient_boosting" in model_name:
-        res = permutation_importance(model, X_val, y_val, n_repeats=5, random_state=42, n_jobs=-1)
-        importances = res.importances_mean
-        df_fi = pd.DataFrame({"feature": feature_names, "importance": importances})
+def feature_importance(model, name: str, feats: list[str], X_val, y_val) -> pd.DataFrame:
+    if name.startswith("logistic_regression"):
+        imp = np.abs(model.named_steps["clf"].coef_[0])
+    elif name.startswith("random_forest"):
+        imp = model.named_steps["clf"].feature_importances_
     else:
-        df_fi = pd.DataFrame({"feature": feature_names, "importance": np.zeros(len(feature_names))})
-        
-    df_fi = df_fi.sort_values(by="importance", ascending=False).reset_index(drop=True)
-    return df_fi
+        imp = permutation_importance(model, X_val, y_val, n_repeats=5, random_state=RANDOM_STATE,
+                                     n_jobs=-1, scoring="roc_auc").importances_mean
+    return pd.DataFrame({"feature": feats, "importance": imp}).sort_values("importance", ascending=False)
 
 
-def generate_plots(config_name, results_map, X_val, y_val, X_test, y_test, best_model_name, best_model):
-    """Generate ROC, PR, Calibration, and Confusion Matrix plots."""
-    # 1. ROC Curves
-    plt.figure(figsize=(8, 6))
-    for mname, res in results_map.items():
-        fpr, tpr, _ = roc_curve(y_val, res["val_probs"])
-        plt.plot(fpr, tpr, label=f"{mname} (AUC = {res['metrics_val']['roc_auc']:.3f})")
-    plt.plot([0, 1], [0, 1], "k--", alpha=0.5)
-    plt.xlabel("False Positive Rate (1 - Specificity)")
-    plt.ylabel("True Positive Rate (Sensitivity)")
-    plt.title(f"ROC Curves (Validation) — {config_name.upper()}")
-    plt.legend(loc="lower right", fontsize=8)
-    plt.grid(True, alpha=0.3)
-    plt.tight_layout()
-    plt.savefig(OUTPUT_DIR / f"{config_name}_roc.png", dpi=300)
-    plt.close()
-
-    # 2. PR Curves
-    plt.figure(figsize=(8, 6))
-    for mname, res in results_map.items():
-        prec, rec, _ = precision_recall_curve(y_val, res["val_probs"])
-        plt.plot(rec, prec, label=f"{mname} (PR-AUC = {res['metrics_val']['pr_auc']:.3f})")
-    baseline = y_val.mean()
-    plt.axhline(baseline, color="k", linestyle="--", alpha=0.5, label=f"Prevalence ({baseline:.3f})")
-    plt.xlabel("Recall (Sensitivity)")
-    plt.ylabel("Precision (PPV)")
-    plt.title(f"Precision-Recall Curves (Validation) — {config_name.upper()}")
-    plt.legend(loc="upper right", fontsize=8)
-    plt.grid(True, alpha=0.3)
-    plt.tight_layout()
-    plt.savefig(OUTPUT_DIR / f"{config_name}_pr.png", dpi=300)
-    plt.close()
-
-    # 3. Calibration Curves
-    plt.figure(figsize=(8, 6))
-    for mname, res in results_map.items():
-        prob_true, prob_pred = calibration_curve(y_val, res["val_probs"], n_bins=10)
-        plt.plot(prob_pred, prob_true, marker="o", label=f"{mname} (Brier = {res['metrics_val']['brier']:.4f})")
-    plt.plot([0, 1], [0, 1], "k--", alpha=0.5, label="Perfectly Calibrated")
-    plt.xlabel("Mean Predicted Probability")
-    plt.ylabel("Observed Fraction of Positives")
-    plt.title(f"Calibration Curves (Validation) — {config_name.upper()}")
-    plt.legend(loc="upper left", fontsize=8)
-    plt.grid(True, alpha=0.3)
-    plt.tight_layout()
-    plt.savefig(OUTPUT_DIR / f"{config_name}_calibration.png", dpi=300)
-    plt.close()
-
-    # 4. Confusion Matrix for Best Model on Final Test Set
-    test_probs = best_model.predict_proba(X_test)[:, 1] if hasattr(best_model, "predict_proba") else best_model.decision_function(X_test)
-    test_preds = (test_probs >= 0.50).astype(int)
-    cm = confusion_matrix(y_test, test_preds, labels=[0, 1])
-    
-    plt.figure(figsize=(6, 5))
-    plt.imshow(cm, cmap="Blues", interpolation="nearest")
-    plt.title(f"Confusion Matrix (Test Set)\nBest: {best_model_name} — {config_name.upper()}")
-    plt.colorbar()
-    tick_marks = [0, 1]
-    plt.xticks(tick_marks, ["Negative (0)", "Positive (1)"])
-    plt.yticks(tick_marks, ["Negative (0)", "Positive (1)"])
-    
-    for i in range(2):
-        for j in range(2):
-            plt.text(j, i, str(cm[i, j]), horizontalalignment="center", color="white" if cm[i, j] > cm.max()/2 else "black", fontsize=14, fontweight="bold")
-            
-    plt.ylabel("True Label")
-    plt.xlabel("Predicted Label (Threshold = 0.50)")
-    plt.tight_layout()
-    plt.savefig(OUTPUT_DIR / f"{config_name}_confusion_matrix.png", dpi=300)
-    plt.close()
+def plot_validation_curves(key: str, res: dict, y_val: np.ndarray) -> None:
+    for kind in ("roc", "pr", "calibration"):
+        plt.figure(figsize=(8, 6))
+        for name, r in res.items():
+            p = r["val_probs"]
+            if kind == "roc":
+                fpr, tpr, _ = roc_curve(y_val, p)
+                plt.plot(fpr, tpr, label=f"{name} (AUC={r['m']['roc_auc']:.3f})")
+            elif kind == "pr":
+                pr, rc, _ = precision_recall_curve(y_val, p)
+                plt.plot(rc, pr, label=f"{name} (AP={r['m']['pr_auc']:.3f})")
+            else:
+                t, pp = calibration_curve(y_val, p, n_bins=10)
+                plt.plot(pp, t, marker="o", label=f"{name} (Brier={r['m']['brier']:.4f})")
+        if kind != "pr":
+            plt.plot([0, 1], [0, 1], "k--", alpha=0.5)
+        plt.title(f"{kind.upper()} (validation) — {key}")
+        plt.legend(fontsize=7)
+        plt.grid(alpha=0.3)
+        plt.tight_layout()
+        plt.savefig(OUTPUT_DIR / f"{key}_{kind}.png", dpi=150)
+        plt.close()
 
 
-def run_stage_1d():
-    log.info("Starting Stage 1D — Model Benchmarking & Honest Baselines")
-    
-    # Store split SEQN assignments per target
-    target_splits = {}
-    
-    # Generate reproducible splits for each target first
-    for target_info in [("cvd", "target_cvd", "nhanes_cvd_mode_a.parquet"),
-                        ("diabetes", "target_diabetes", "nhanes_diabetes_mode_a.parquet"),
-                        ("hypertension", "target_hypertension", "nhanes_hypertension_mode_a.parquet")]:
-        t_name, t_col, f_name = target_info
-        df = pd.read_parquet(PROCESSED_DIR / f_name)
-        df_valid = df.dropna(subset=[t_col]).copy()
-        
-        # Perform 70/15/15 stratified split on SEQN
-        seqns = df_valid[["SEQN", t_col]]
-        train_seqn, temp_seqn = train_test_split(
-            seqns, test_size=0.30, random_state=42, stratify=seqns[t_col]
-        )
-        val_seqn, test_seqn = train_test_split(
-            temp_seqn, test_size=0.50, random_state=42, stratify=temp_seqn[t_col]
-        )
-        
-        split_df = pd.DataFrame({
-            "SEQN": df_valid["SEQN"],
-            t_col: df_valid[t_col],
-            "split": "train"
-        })
-        split_df.loc[split_df["SEQN"].isin(val_seqn["SEQN"]), "split"] = "validation"
-        split_df.loc[split_df["SEQN"].isin(test_seqn["SEQN"]), "split"] = "test"
-        
-        split_path = SPLITS_DIR / f"{t_name}_splits.csv"
-        split_df.to_csv(split_path, index=False)
-        target_splits[t_name] = split_df
-        log.info(f"Splits saved for {t_name}: Train={len(train_seqn)}, Val={len(val_seqn)}, Test={len(test_seqn)}")
+def run_stage_1d(regenerate_splits: bool) -> None:
+    for d in (OUTPUT_DIR, MODELS_DIR, FI_DIR):
+        d.mkdir(parents=True, exist_ok=True)
+    split_summary = ensure_splits(regenerate_splits)
 
-    results_rows = []
-    summary_markdown_sections = []
-    best_models_dict = {}
+    rows = []
+    for cfg in CONFIGS:
+        key = cfg["config_key"]
+        data = load_config_data(cfg)  # train + validation only
+        feats = data["feature_cols"]
+        log.info("== %s | features=%d train=%d val=%d", key, len(feats), len(data["y_train"]), len(data["y_val"]))
+        res = {}
+        for name, model in get_models().items():
+            model.fit(data["X_train"], data["y_train"])
+            joblib.dump(model, MODELS_DIR / f"{key}_{name}.joblib")
+            p = model.predict_proba(data["X_val"])[:, 1]
+            m = validation_metrics(data["y_val"], p)
+            res[name] = {"val_probs": p, "m": m}
+            feature_importance(model, name, feats, data["X_val"], data["y_val"]).head(15).to_csv(
+                FI_DIR / f"{key}_{name}_top15_fi.csv", index=False)
+            rows.append({"target": cfg["target_name"], "mode": cfg["mode"], "model": name,
+                         "train_n": len(data["y_train"]), "validation_n": len(data["y_val"]),
+                         **{f"{k}_validation": v for k, v in m.items()}})
+            log.info("  %-32s val ROC=%.4f PR=%.4f Brier=%.4f", name, m["roc_auc"], m["pr_auc"], m["brier"])
+        plot_validation_curves(key, res, data["y_val"])
 
-    for config in CONFIGS:
-        target_name = config["target_name"]
-        target_col = config["target_col"]
-        mode = config["mode"]
-        filename = config["file"]
-        config_key = f"{target_name}_{mode}"
-        
-        log.info(f"\n==========================================")
-        log.info(f"Benchmarking Dataset: {filename} ({config_key})")
-        log.info(f"==========================================")
-        
-        df = pd.read_parquet(PROCESSED_DIR / filename)
-        df = df.dropna(subset=[target_col]).copy()
-        
-        # Load split SEQN map
-        splits_df = target_splits[target_name]
-        train_seqns = set(splits_df[splits_df["split"] == "train"]["SEQN"])
-        val_seqns = set(splits_df[splits_df["split"] == "validation"]["SEQN"])
-        test_seqns = set(splits_df[splits_df["split"] == "test"]["SEQN"])
-        
-        df_train = df[df["SEQN"].isin(train_seqns)].copy()
-        df_val = df[df["SEQN"].isin(val_seqns)].copy()
-        df_test = df[df["SEQN"].isin(test_seqns)].copy()
-        
-        # Predictor columns
-        feature_cols = [c for c in df.columns if c not in EXCLUDE_COLS and c != target_col]
-        
-        # Critical Leakage Check
-        for c in feature_cols:
-            assert c not in EXCLUDE_COLS, f"LEAKAGE ERROR: Excluded column {c} in features!"
-            assert c != target_col, f"LEAKAGE ERROR: Target {c} in features!"
-            assert not c.startswith("MCQ160") if target_name == "cvd" else True
-            assert c not in ["hba1c", "fasting_glucose", "DIQ010", "DIQ050", "DIQ070"] if target_name == "diabetes" else True
-            assert c not in ["mean_sbp", "mean_dbp", "BPQ020"] if target_name == "hypertension" else True
+    df = pd.DataFrame(rows)
+    df.to_csv(OUTPUT_DIR / "benchmark_results.csv", index=False)
 
-        X_train = df_train[feature_cols]
-        y_train = df_train[target_col].values
-        
-        X_val = df_val[feature_cols]
-        y_val = df_val[target_col].values
-        
-        X_test = df_test[feature_cols]
-        y_test = df_test[target_col].values
-        
-        log.info(f"Feature count: {len(feature_cols)}. Train N: {len(X_train)}, Val N: {len(X_val)}, Test N: {len(X_test)}")
-        
-        models_dict = get_models()
-        config_results = {}
-        
-        for mname, model in models_dict.items():
-            # Fit strictly on train
-            model.fit(X_train, y_train)
-            
-            # Save model artifact
-            model_filename = f"{config_key}_{mname}.joblib"
-            joblib.dump(model, MODELS_DIR / model_filename)
-            
-            # Predict on val
-            val_probs = model.predict_proba(X_val)[:, 1] if hasattr(model, "predict_proba") else model.decision_function(X_val)
-            val_metrics = compute_metrics(y_val, val_probs)
-            
-            # Predict on test
-            test_probs = model.predict_proba(X_test)[:, 1] if hasattr(model, "predict_proba") else model.decision_function(X_test)
-            test_metrics = compute_metrics(y_test, test_probs)
-            
-            config_results[mname] = {
-                "model": model,
-                "val_probs": val_probs,
-                "test_probs": test_probs,
-                "metrics_val": val_metrics,
-                "metrics_test": test_metrics,
-            }
-            
-            # Feature importance
-            df_fi = extract_feature_importance(model, mname, feature_cols, X_val, y_val)
-            df_fi.head(15).to_csv(FI_DIR / f"{config_key}_{mname}_top15_fi.csv", index=False)
-            
-            # Record result row
-            results_rows.append({
-                "target": target_name,
-                "mode": mode,
-                "model": mname,
-                "train_n": len(X_train),
-                "validation_n": len(X_val),
-                "test_n": len(X_test),
-                "roc_auc_validation": val_metrics["roc_auc"],
-                "pr_auc_validation": val_metrics["pr_auc"],
-                "accuracy_validation": val_metrics["accuracy"],
-                "precision_validation": val_metrics["precision"],
-                "recall_validation": val_metrics["recall"],
-                "f1_validation": val_metrics["f1"],
-                "specificity_validation": val_metrics["specificity"],
-                "brier_validation": val_metrics["brier"],
-                "roc_auc_test": test_metrics["roc_auc"],
-                "pr_auc_test": test_metrics["pr_auc"],
-                "accuracy_test": test_metrics["accuracy"],
-                "precision_test": test_metrics["precision"],
-                "recall_test": test_metrics["recall"],
-                "f1_test": test_metrics["f1"],
-                "specificity_test": test_metrics["specificity"],
-                "brier_test": test_metrics["brier"],
-            })
-            
-            log.info(f"[{mname:32s}] Val ROC-AUC: {val_metrics['roc_auc']:.4f} | PR-AUC: {val_metrics['pr_auc']:.4f} | Test ROC-AUC: {test_metrics['roc_auc']:.4f} | PR-AUC: {test_metrics['pr_auc']:.4f}")
+    md = ["# Model V2 Baseline Benchmark Summary (Stage 1D)\n",
+          "Untuned baselines fitted on TRAIN and evaluated on VALIDATION only (threshold 0.50 for "
+          "recall/specificity). The test split is not used in this stage. These numbers are descriptive; "
+          "final model families are selected in Stage 1F by 5-fold CV ROC-AUC of the tuned candidates.\n"]
+    for cfg in CONFIGS:
+        sub = df[(df["target"] == cfg["target_name"]) & (df["mode"] == cfg["mode"])]
+        sub = sub.sort_values("roc_auc_validation", ascending=False)
+        md.append(f"\n## {cfg['config_key']}\n\n| Model | Val ROC-AUC | Val PR-AUC | Val Brier | Val Recall@0.5 | Val Spec@0.5 |\n|---|---|---|---|---|---|")
+        for _, r in sub.iterrows():
+            md.append(f"| {r['model']} | {r['roc_auc_validation']:.4f} | {r['pr_auc_validation']:.4f} | "
+                      f"{r['brier_validation']:.4f} | {r['recall_validation']:.4f} | {r['specificity_validation']:.4f} |")
+    (OUTPUT_DIR / "benchmark_summary.md").write_text("\n".join(md) + "\n", encoding="utf-8")
 
-        # Pick best model by validation PR-AUC / ROC-AUC sum or ROC-AUC
-        # We rank by validation ROC-AUC primary, PR-AUC secondary
-        best_mname = max(config_results.keys(), key=lambda k: (config_results[k]["metrics_val"]["roc_auc"], config_results[k]["metrics_val"]["pr_auc"]))
-        best_model = config_results[best_mname]["model"]
-        best_models_dict[config_key] = (best_mname, config_results[best_mname])
-        
-        log.info(f"--> BEST model for {config_key}: {best_mname} (Val ROC-AUC: {config_results[best_mname]['metrics_val']['roc_auc']:.4f})")
-        
-        # Generate visual plots
-        generate_plots(config_key, config_results, X_val, y_val, X_test, y_test, best_mname, best_model)
-
-    # Save benchmark results CSV
-    results_df = pd.DataFrame(results_rows)
-    results_df.to_csv(OUTPUT_DIR / "benchmark_results.csv", index=False)
-    log.info(f"\nSaved benchmark_results.csv ({len(results_df)} benchmark runs)")
-
-    # Build Summary Markdown
-    summary_md = "# Model V2 Baseline Benchmark Summary\n\n"
-    summary_md += "> Stage 1D — Model Benchmarking across 6 configurations (NHANES 2021–2023)\n\n"
-    
-    for config in CONFIGS:
-        ckey = f"{config['target_name']}_{config['mode']}"
-        cdf = results_df[(results_df["target"] == config["target_name"]) & (results_df["mode"] == config["mode"])].copy()
-        cdf = cdf.sort_values(by="roc_auc_validation", ascending=False)
-        
-        summary_md += f"## {ckey.upper()}\n\n"
-        summary_md += "| Rank | Model | Val ROC-AUC | Val PR-AUC | Val Recall | Val Specificity | Test ROC-AUC | Test PR-AUC |\n"
-        summary_md += "|---|---|---|---|---|---|---|---|\n"
-        for rank, (_, r) in enumerate(cdf.iterrows(), start=1):
-            summary_md += f"| {rank} | {r['model']} | {r['roc_auc_validation']:.4f} | {r['pr_auc_validation']:.4f} | {r['recall_validation']:.4f} | {r['specificity_validation']:.4f} | {r['roc_auc_test']:.4f} | {r['pr_auc_test']:.4f} |\n"
-        summary_md += "\n"
-
-    with open(OUTPUT_DIR / "benchmark_summary.md", "w") as f:
-        f.write(summary_md)
-    log.info("Saved benchmark_summary.md")
-
-    # Create EXPERIMENT_MANIFEST.json
-    import sklearn
     manifest = {
         "stage": "1D",
-        "random_state": 42,
-        "environment": {
-            "python_version": sys.version,
-            "sklearn_version": sklearn.__version__,
-            "xgboost": "SKIPPED (not installed)",
-            "lightgbm": "SKIPPED (not installed)",
-        },
-        "configs_benchmarked": [f"{c['target_name']}_{c['mode']}" for c in CONFIGS],
-        "best_models_val_roc_auc": {k: {"model": v[0], "val_roc_auc": v[1]["metrics_val"]["roc_auc"], "test_roc_auc": v[1]["metrics_test"]["roc_auc"]} for k, v in best_models_dict.items()}
+        "random_state": RANDOM_STATE,
+        "sklearn_version": sklearn.__version__,
+        "evaluation": "validation split only; test split not loaded",
+        "splits": {t: {"file": repo_rel(SPLITS_DIR / f"{t}_splits.csv"), "counts": c}
+                   for t, c in split_summary.items()},
+        "configs": [c["config_key"] for c in CONFIGS],
     }
-    with open(OUTPUT_DIR / "EXPERIMENT_MANIFEST.json", "w") as f:
-        json.dump(manifest, f, indent=2)
-    log.info("Saved EXPERIMENT_MANIFEST.json")
-
-    return results_df, best_models_dict
+    (OUTPUT_DIR / "EXPERIMENT_MANIFEST.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    log.info("Stage 1D complete.")
 
 
 if __name__ == "__main__":
-    run_stage_1d()
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--regenerate-splits", action="store_true",
+                    help="Deliberately overwrite the frozen split CSVs (seed 42, stratified 70/15/15).")
+    run_stage_1d(ap.parse_args().regenerate_splits)

@@ -23,7 +23,12 @@ TARGET 2: target_diabetes
     OR insulin OR diabetes pills)
     1 = Positive (meets at least one ADA criterion)
     0 = Negative
-    NaN = Not determinable (insufficient data to evaluate any criterion)
+    NaN = Outside the analysis cohort: NO HbA1c AND NO fasting glucose measured.
+
+    COHORT RESTRICTION (label-ascertainment fix): participants without a glycaemic
+    lab can only be labelled positive via self-report, so their label is ascertained
+    differently (prevalence 13.7% vs 19.2% in the unrestricted data) and their
+    missingness pattern would leak label information. They are excluded.
 
     Target-defining variables: LBXGH / hba1c, LBXGLU / fasting_glucose,
     DIQ010, DIQ050, DIQ070
@@ -35,7 +40,10 @@ TARGET 3: target_hypertension
     threshold (SBP >= 140 or DBP >= 90 or prior physician diagnosis).
     1 = Positive (meets JNC7 criteria)
     0 = Negative
-    NaN = Not determinable
+    NaN = Outside the analysis cohort: no valid oscillometric BP reading
+          (mean_sbp and mean_dbp both missing). Without measured BP a participant
+          can only be positive by self-report (prevalence 36.8% vs 44.7%), so they
+          are excluded for the same label-ascertainment reason as diabetes.
 
     Target-defining variables: mean_sbp, mean_dbp, BPQ020
     PROHIBITED as predictors in the Hypertension model only.
@@ -61,7 +69,9 @@ import pandas as pd
 
 log = logging.getLogger(__name__)
 
-AUDIT_DIR = Path("backend/ml/data/interim/audit")
+from backend.ml.scripts.nhanes_loader import REPO_ROOT
+
+AUDIT_DIR = REPO_ROOT / "backend" / "ml" / "data" / "interim" / "audit"
 
 
 def _build_target_cvd(df: pd.DataFrame) -> pd.Series:
@@ -126,13 +136,8 @@ def _build_target_diabetes(df: pd.DataFrame) -> pd.Series:
     ALL FIVE VARIABLES ARE PROHIBITED AS PREDICTORS IN THE DIABETES MODEL.
 
     Logic:
-    - If ANY criterion is met: Target = 1
-    - If NO criterion met AND at least one criterion evaluable: Target = 0
-    - If ALL criteria are missing: Target = NaN
-
-    Note on NaN handling:
-    - A participant without an HbA1c measurement could still be positive via
-      DIQ010=1 (diagnosis). We do NOT assume non-fasting = non-diabetic.
+    - Cohort: at least one of hba1c / fasting_glucose measured; otherwise NaN.
+    - Within the cohort, ANY criterion met: Target = 1, else Target = 0.
     """
     # HbA1c criterion
     hba1c_pos = df["hba1c"] >= 6.5      # NaN → False (safe for |= logic below)
@@ -159,10 +164,12 @@ def _build_target_diabetes(df: pd.DataFrame) -> pd.Series:
     for e in evaluable_cols[1:]:
         any_evaluable = any_evaluable | e
 
+    in_cohort = df["hba1c"].notna() | df["fasting_glucose"].notna()
+
     target = pd.Series(np.nan, index=df.index, name="target_diabetes", dtype="float64")
     target[any_positive] = 1.0
     target[~any_positive & any_evaluable] = 0.0
-    # rows where nothing is evaluable remain NaN
+    target[~in_cohort] = np.nan   # label-ascertainment cohort restriction
 
     return target
 
@@ -185,9 +192,8 @@ def _build_target_hypertension(df: pd.DataFrame) -> pd.Series:
     mean_sbp, mean_dbp, BPQ020 ARE PROHIBITED AS PREDICTORS IN THE HTN MODEL.
 
     Logic:
-    - Any criterion met: Target = 1
-    - No criterion met AND at least one evaluable: Target = 0
-    - All missing: Target = NaN
+    - Cohort: at least one valid BP reading (mean_sbp or mean_dbp present); otherwise NaN.
+    - Within the cohort, any criterion met: Target = 1, else Target = 0.
     """
     sbp_pos   = df["mean_sbp"] >= 140       # NaN → False
     dbp_pos   = df["mean_dbp"] >= 90        # NaN → False
@@ -200,11 +206,67 @@ def _build_target_hypertension(df: pd.DataFrame) -> pd.Series:
     diag_eval = df["BPQ020"].notna()
     any_evaluable = sbp_eval | dbp_eval | diag_eval
 
+    in_cohort = sbp_eval | dbp_eval
+
     target = pd.Series(np.nan, index=df.index, name="target_hypertension", dtype="float64")
     target[any_positive] = 1.0
     target[~any_positive & any_evaluable] = 0.0
+    target[~in_cohort] = np.nan   # label-ascertainment cohort restriction
 
     return target
+
+
+def _prev(target: pd.Series, mask: pd.Series) -> dict:
+    t = target[mask].dropna()
+    return {"n": int(len(t)), "prevalence_pct": round(100.0 * float(t.mean()), 2) if len(t) else None}
+
+
+def _cohort_audit(df: pd.DataFrame) -> dict:
+    """Document the label-ascertainment cohort restriction (C5).
+
+    'unrestricted' re-derives each label without the cohort restriction (any criterion
+    evaluable) to show how prevalence depended on missingness of the target-defining
+    measurement before the fix.
+    """
+    dm_lab = df["hba1c"].notna() | df["fasting_glucose"].notna()
+    dm_any = (df["hba1c"] >= 6.5) | (df["fasting_glucose"] >= 126) | (df["DIQ010"] == 1) | \
+             (df["DIQ050"] == 1) | (df["DIQ070"] == 1)
+    dm_eval = dm_lab | df["DIQ010"].notna() | df["DIQ050"].notna() | df["DIQ070"].notna()
+    dm_unres = pd.Series(np.where(dm_any, 1.0, np.where(dm_eval, 0.0, np.nan)), index=df.index)
+
+    bp = df["mean_sbp"].notna() | df["mean_dbp"].notna()
+    htn_any = (df["mean_sbp"] >= 140) | (df["mean_dbp"] >= 90) | (df["BPQ020"] == 1)
+    htn_eval = bp | df["BPQ020"].notna()
+    htn_unres = pd.Series(np.where(htn_any, 1.0, np.where(htn_eval, 0.0, np.nan)), index=df.index)
+
+    mode_b_labs = ["total_cholesterol", "hdl_cholesterol", "serum_creatinine", "hemoglobin"]
+    any_lab_missing = df[mode_b_labs].isna().any(axis=1)
+
+    return {
+        "rule": {
+            "target_diabetes": "restricted to participants with hba1c or fasting_glucose measured",
+            "target_hypertension": "restricted to participants with >=1 valid BP reading (mean_sbp or mean_dbp)",
+            "target_cvd": "unchanged (self-report only)",
+        },
+        "before_restriction": {
+            "target_diabetes": {"glycaemic_lab_present": _prev(dm_unres, dm_lab),
+                                "glycaemic_lab_missing": _prev(dm_unres, ~dm_lab)},
+            "target_hypertension": {"bp_present": _prev(htn_unres, bp),
+                                    "bp_missing": _prev(htn_unres, ~bp)},
+        },
+        "after_restriction": {
+            "target_diabetes": {"cohort_n": _prev(df["target_diabetes"], dm_lab)["n"],
+                                "glycaemic_lab_missing_in_cohort": int((~dm_lab & df["target_diabetes"].notna()).sum()),
+                                "routine_labs_present": _prev(df["target_diabetes"], ~any_lab_missing),
+                                "routine_labs_missing": _prev(df["target_diabetes"], any_lab_missing)},
+            "target_hypertension": {"cohort_n": _prev(df["target_hypertension"], bp)["n"],
+                                    "bp_missing_in_cohort": int((~bp & df["target_hypertension"].notna()).sum()),
+                                    "routine_labs_present": _prev(df["target_hypertension"], ~any_lab_missing),
+                                    "routine_labs_missing": _prev(df["target_hypertension"], any_lab_missing)},
+            "target_cvd": {"routine_labs_present": _prev(df["target_cvd"], ~any_lab_missing),
+                           "routine_labs_missing": _prev(df["target_cvd"], any_lab_missing)},
+        },
+    }
 
 
 def construct_targets(
@@ -250,12 +312,14 @@ def construct_targets(
         (
             "target_diabetes",
             ["hba1c", "fasting_glucose", "DIQ010", "DIQ050", "DIQ070"],
-            "hba1c>=6.5 OR fasting_glucose>=126 OR DIQ010=1 OR DIQ050=1 OR DIQ070=1 (ADA criteria)",
+            "hba1c>=6.5 OR fasting_glucose>=126 OR DIQ010=1 OR DIQ050=1 OR DIQ070=1 (ADA criteria); "
+            "cohort = participants with hba1c OR fasting_glucose measured",
         ),
         (
             "target_hypertension",
             ["mean_sbp", "mean_dbp", "BPQ020"],
-            "mean_sbp>=140 OR mean_dbp>=90 OR BPQ020=1 (JNC7 definition)",
+            "mean_sbp>=140 OR mean_dbp>=90 OR BPQ020=1 (JNC7 definition); "
+            "cohort = participants with >=1 valid oscillometric BP reading",
         ),
     ]:
         col = df[tname]
@@ -279,6 +343,8 @@ def construct_targets(
             "Target %s: Positive=%d (%.1f%%), Negative=%d, Missing=%d",
             tname, n_pos, prev or 0.0, n_neg, n_nan,
         )
+
+    report["cohort_restriction"] = _cohort_audit(df)
 
     # Write report
     out_path = audit_dir / "nhanes_target_construction.json"

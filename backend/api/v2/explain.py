@@ -61,17 +61,22 @@ def _class1(sv) -> np.ndarray:
     return sv
 
 
-def load_htn_a_background(features: list[str]) -> pd.DataFrame:
+def is_linear(model) -> bool:
+    """True when the calibrated artifact wraps a LogisticRegression (needs a SHAP background)."""
+    return type(split_pipeline(unwrap_base_estimator(model))[1]).__name__ == _LR
+
+
+def load_shap_background(config_key: str, disease: str, features: list[str]) -> pd.DataFrame:
     """Persisted training-split background (raw, pre-imputation). Verifies split hygiene."""
-    path = config.HTN_A_BACKGROUND_FILE
+    path = config.shap_background_file(config_key)
     if not path.exists():
-        raise FileNotFoundError(f"SHAP background asset missing: {path}")
+        raise FileNotFoundError(f"SHAP background asset missing: {path.name}")
     bg = pd.read_parquet(path)
     if list(bg.columns) != ["SEQN", *features]:
-        raise ValueError("Background asset columns do not match registry features for hypertension_mode_a")
-    if len(bg) != config.HTN_A_BACKGROUND_SIZE:
-        raise ValueError(f"Background asset has {len(bg)} rows, expected {config.HTN_A_BACKGROUND_SIZE}")
-    splits = pd.read_csv(config.SPLITS_DIR / "hypertension_splits.csv")
+        raise ValueError(f"Background asset columns do not match registry features for {config_key}")
+    if len(bg) != config.SHAP_BACKGROUND_SIZE:
+        raise ValueError(f"Background asset has {len(bg)} rows, expected {config.SHAP_BACKGROUND_SIZE}")
+    splits = pd.read_csv(config.split_file(disease))
     split_of = dict(zip(splits["SEQN"], splits["split"]))
     labels = {split_of.get(s) for s in bg["SEQN"]}
     if labels != {"train"}:

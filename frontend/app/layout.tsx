@@ -1,15 +1,10 @@
+import type { Metadata, Viewport } from "next";
 import "./globals.css";
-import { DM_Sans, JetBrains_Mono, Plus_Jakarta_Sans } from "next/font/google";
+import { Inter, JetBrains_Mono } from "next/font/google";
 
-const jakarta = Plus_Jakarta_Sans({
+const inter = Inter({
   subsets: ["latin"],
-  weight: ["500", "600", "700", "800"],
-  variable: "--font-jakarta",
-});
-
-const dmSans = DM_Sans({
-  subsets: ["latin"],
-  variable: "--font-dm-sans",
+  variable: "--font-inter",
 });
 
 const jetbrains = JetBrains_Mono({
@@ -18,10 +13,21 @@ const jetbrains = JetBrains_Mono({
   variable: "--font-jetbrains",
 });
 
-export const metadata = {
-  title: "Health Risk Assessment",
-  description:
-    "Research prototype for preventive screening support: independent estimates for cardiovascular disease, diabetes and hypertension.",
+const TITLE = "Hale — See risk early. Stay hale.";
+const DESCRIPTION =
+  "Hale estimates the risk of cardiovascular disease, diabetes and hypertension from everyday health information and shows what drives each estimate. Research prototype, not a diagnosis.";
+
+export const metadata: Metadata = {
+  // Absolute base for Open Graph URLs; set NEXT_PUBLIC_SITE_URL to the deployed origin (e.g. on Vercel).
+  metadataBase: new URL(process.env.NEXT_PUBLIC_SITE_URL || "http://localhost:3000"),
+  title: { default: TITLE, template: "%s · Hale" },
+  description: DESCRIPTION,
+  applicationName: "Hale",
+  openGraph: { title: TITLE, description: DESCRIPTION, siteName: "Hale", type: "website" },
+};
+
+export const viewport: Viewport = {
+  themeColor: "#084c8d",
 };
 
 export default function RootLayout({
@@ -31,7 +37,7 @@ export default function RootLayout({
 }) {
   return (
     <html lang="en">
-      <body className={`${jakarta.variable} ${dmSans.variable} ${jetbrains.variable}`}>
+      <body className={`${inter.variable} ${jetbrains.variable}`}>
         {children}
       </body>
     </html>
