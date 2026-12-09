@@ -1,0 +1,77 @@
+# Demo mode: keeps BOTH the Hale API (Render) and the database (Neon) warm for a fixed time window.
+#
+# Run it manually (Actions -> "Warm up for a demo" -> Run workflow) ~5 minutes before a demo or
+# evaluation. It pings the API and runs `SELECT 1` on Neon every 4 minutes (Neon's free plan
+# suspends after 5 idle minutes and that timeout cannot be changed on Free).
+#
+# Why not 24/7: Neon Free includes 100 CU-hours/project/month (~400 h at 0.25 CU). Keeping the
+# database awake around the clock would use it up around mid-month, after which Neon suspends the
+# compute until the next billing period (every connection fails with SQLSTATE 53000). A 2-hour demo
+# window costs ~0.5 CU-hours. Outside demos a cold database only adds ~0.5 s to the first history
+# save; predictions never touch the database.
+#
+# Setup:
+#   Variables: HALE_API_URL      https://<your-service>.onrender.com (optional; API is skipped without it)
+#   Secrets:   NEON_DATABASE_URL the pooled Neon connection string (same value as DATABASE_URL on Render)
+
+name: Warm up for a demo
+
+on:
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: "How long to keep everything warm (minutes, 10-240)"
+        required: true
+        default: "120"
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: demo-warmup
+  cancel-in-progress: true # starting a new window replaces the running one
+
+jobs:
+  warm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 250
+    env:
+      API_URL: ${{ vars.HALE_API_URL }}
+      DATABASE_URL: ${{ secrets.NEON_DATABASE_URL }}
+      MINUTES: ${{ inputs.minutes }}
+    steps:
+      - name: Validate input
+        run: |
+          case "$MINUTES" in ''|*[!0-9]*) echo "::error::minutes must be a whole number"; exit 1;; esac
+          if [ "$MINUTES" -lt 10 ] || [ "$MINUTES" -gt 240 ]; then
+            echo "::error::minutes must be between 10 and 240"; exit 1
+          fi
+          if [ -z "$DATABASE_URL" ] && [ -z "$API_URL" ]; then
+            echo "::error::Set the NEON_DATABASE_URL secret and/or the HALE_API_URL variable first."; exit 1
+          fi
+
+      - name: Install Postgres client if missing
+        if: env.DATABASE_URL != ''
+        run: command -v psql >/dev/null || (sudo apt-get update -qq && sudo apt-get install -y -qq postgresql-client)
+
+      - name: Keep warm
+        run: |
+          end=$(( $(date +%s) + MINUTES * 60 ))
+          round=0
+          while [ "$(date +%s)" -lt "$end" ]; do
+            round=$((round + 1))
+            if [ -n "$API_URL" ]; then
+              code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 90 "${API_URL%/}/health" || true)
+              echo "round $round: API HTTP $code"
+            fi
+            if [ -n "$DATABASE_URL" ]; then
+              # Connection string comes from the environment (masked in logs); never echo it.
+              if psql "$DATABASE_URL" -X -q -t -c "SELECT 1" >/dev/null 2>&1; then
+                echo "round $round: database OK"
+              else
+                echo "::warning::round $round: database check failed"
+              fi
+            fi
+            sleep 240
+          done
+          echo "Warm-up window of $MINUTES minutes finished."
