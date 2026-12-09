@@ -1,0 +1,63 @@
+# Keeps the Hale API (Render free plan) awake and doubles as a simple uptime monitor.
+#
+# Render's free plan spins a web service down after ~15 min without inbound traffic; the next
+# request then waits ~1 min for a cold start. Pinging /health every few minutes prevents that.
+#
+# - /health does not touch the database, so these pings do NOT keep Neon awake (by design: Neon's
+#   free plan has 100 CU-hours/project/month, about 400 h at 0.25 CU, so a 24/7 database ping would
+#   exhaust it mid-month and suspend the database). Use neon-warmup.yml for demos instead.
+# - One free service running 24/7 uses ~744 of Render's 750 free instance hours per month.
+# - GitHub runs schedules best-effort (runs can be delayed or skipped under load), so the interval
+#   is 5 minutes to leave slack under Render's 15-minute idle limit. Public repos: Actions minutes
+#   are free. Schedules only run from the default branch, and GitHub pauses them after 60 days
+#   without repository activity (re-enable in the Actions tab).
+# - A failed run means the API was unreachable even after retries; GitHub emails the repo owner.
+#
+# Setup: Settings -> Secrets and variables -> Actions -> Variables:
+#   HALE_API_URL   https://<your-service>.onrender.com   (required; the workflow skips without it)
+#   HALE_SITE_URL  https://<your-project>.vercel.app      (optional; also checks the website)
+
+name: Keep API awake
+
+on:
+  schedule:
+    - cron: "2-59/5 * * * *" # every 5 min, offset from :00 when GitHub's scheduler is busiest
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: keep-alive
+  cancel-in-progress: false
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    env:
+      API_URL: ${{ vars.HALE_API_URL }}
+      SITE_URL: ${{ vars.HALE_SITE_URL }}
+    steps:
+      - name: Ping API health (waits out a cold start)
+        run: |
+          if [ -z "$API_URL" ]; then
+            echo "::notice::HALE_API_URL is not set (repository variable); nothing to ping."
+            exit 0
+          fi
+          url="${API_URL%/}/health"
+          for attempt in 1 2 3; do
+            start=$(date +%s)
+            code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 90 "$url" || true)
+            echo "attempt $attempt: HTTP $code in $(( $(date +%s) - start ))s"
+            if [ "$code" = "200" ]; then exit 0; fi
+            sleep 20
+          done
+          echo "::error::API health check failed after 3 attempts ($url)"
+          exit 1
+
+      - name: Check website
+        if: env.SITE_URL != ''
+        run: |
+          code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 30 "${SITE_URL%/}/" || true)
+          echo "website: HTTP $code"
+          [ "$code" = "200" ] || { echo "::error::Website returned HTTP $code"; exit 1; }
