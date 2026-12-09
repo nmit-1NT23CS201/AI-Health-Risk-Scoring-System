@@ -179,6 +179,47 @@ export interface ModelMetricsResponse {
   caveats: string[];
   configs: Record<string, ModelConfigMetrics>;
 }
+
+// ---------------------------------------------------------------- model performance charts (/v2/model-visuals)
+export interface CalibrationDecile {
+  mean_predicted: number;
+  observed_rate: number;
+  count: number;
+  lo: number;
+  hi: number;
+}
+
+export interface GlobalShapFeature {
+  feature: string;
+  label: string;
+  mean_abs_shap: number;
+  rank: number;
+}
+
+export interface ModelVisualConfig {
+  disease: Disease;
+  mode: Mode;
+  model_name: string;
+  threshold: number;
+  n_test: number;
+  n_positive: number;
+  prevalence: number;
+  roc_auc: number;
+  confusion: { tp: number; fp: number; fn: number; tn: number };
+  operating_point: { fpr: number; tpr: number };
+  /** [false positive rate, true positive rate, threshold] */
+  roc: [number, number, number][];
+  histogram: { edges: number[]; positive: number[]; negative: number[]; n_clipped_into_last_bin: number };
+  calibration: CalibrationDecile[];
+  shap_global: GlobalShapFeature[];
+}
+
+export interface ModelVisualsResponse {
+  schema_version: number;
+  evaluation: string;
+  notes: string[];
+  configs: Record<string, ModelVisualConfig>;
+}
 // ---------------------------------------------------------------- smartwatch import (/v2/wearable/summary)
 export interface DerivedInput {
   name: string;

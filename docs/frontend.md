@@ -91,6 +91,7 @@ There are two routes: `/` is the landing page (static, links to `/app`, and ping
 | `deleteHistoryItem(id)` | `DELETE /v2/history/{id}` | `HistoryView` |
 | `clearHistory()` | `DELETE /v2/history?confirm=true` | `HistoryView` |
 | `getModelMetrics()` | `GET /v2/model-metrics` | `ModelPerformanceView` |
+| `getModelVisuals()` | `GET /v2/model-visuals` | `ModelPerformanceView` (charts) |
 | `summarizeWearable(csv)` | `POST /v2/wearable/summary` (`text/csv`) | `WearableImport` |
 
 `ApiError` (`status`, backend `code`, `details`) turns failures into readable messages. The backend error body is `{"error": code, "message": str, ...}`; the client branches on `error`:
@@ -139,13 +140,18 @@ Newest first with cursor pagination ("Load more", using `next_before_id`; duplic
 
 ### 4.3 Model Performance
 
-Fetches `GET /v2/model-metrics` and shows, per condition, Mode A and Mode B side by side with a "B − A" column:
+A visual dashboard (`ModelPerformanceView.tsx` + hand-built SVG charts in `PerformanceCharts.tsx`, no chart library). It fetches `GET /v2/model-metrics` and `GET /v2/model-visuals` in parallel; the charts are an enhancement, so if `/v2/model-visuals` fails the metric cards and tables still render with a notice.
 
-- **Discrimination:** ROC-AUC, PR-AUC. **Calibration:** Brier score, ECE.
-- **Operating point at the locked threshold:** threshold, sensitivity, specificity, precision, NPV, F1, balanced accuracy.
-- Each metric label has an info button (keyboard / touch reachable, `aria-expanded`) that reveals its plain-language explanation; the explanation is also available to screen readers when collapsed. The delta column states **"B better" / "A better" / "same" in text** as well as colour (teal / amber), taking lower-is-better metrics (Brier, ECE) into account.
-- If a disease is missing its Mode A or Mode B configuration, that condition shows a message instead of being silently dropped (the summary uses complete pairs only). A retry hides old numbers (skeleton only), and an error never shows stale data.
-- One concise summary card ("Mode A vs Mode B: a trade-off, not an upgrade") whose counts are **computed from the returned numbers** (not hard-coded): how many conditions Mode B improves in ROC-AUC/PR-AUC versus how many conditions Mode A flags more true cases at the screening thresholds, followed by one line noting these are offline research-prototype results, not clinical validation. Mode B is never presented as universally better. The backend `caveats` list is still returned by `/v2/model-metrics` but is no longer rendered as a separate callout.
+- **Selector:** condition (CVD / Diabetes / Hypertension) and mode (A / B) as two keyboard-navigable radio groups (arrow keys, Home/End), plus a meta line (model, test n, prevalence, locked threshold).
+- **1. Headline cards:** ROC-AUC (with the Hosmer–Lemeshow reading: acceptable / excellent / outstanding), sensitivity ("catches about 8 in 10"), specificity, and Brier score next to the baseline of guessing the average rate, p(1−p).
+- **2. Who gets flagged:** a 100-square waffle (largest-remainder rounding, no non-zero group disappears) of TP / FN / FP / TN at the locked threshold, with exact counts and a plain-language caption.
+- **3. ROC curve:** the selected mode, the other mode dashed, the random-guess diagonal and the locked operating point; hovering shows the cut-off, sensitivity and false-alarm rate at that point.
+- **4. Risk score separation:** histograms of the estimated risk for people with and without the condition (as a share of each group), the flagged zone and the threshold line; flagged shares come from the exact confusion counts.
+- **5. Calibration:** reliability diagram on risk deciles against the perfect-calibration diagonal, with Brier and ECE.
+- **6. What the model relies on:** the global SHAP top 10 (mean |SHAP| on the test split, from Stage 1G).
+- **Mode A vs Mode B:** a compact comparison table (winner marked in text and colour) and a sentence computed from the numbers; Mode B is never presented as universally better.
+- **Methodology and full metric tables:** a collapsed `<details>` with the caveats from the API, the threshold rule, the chart notes and the previous per-condition A/B tables with the "B − A" column.
+- Every chart has an SVG `<title>` and a text caption/readout, so it is usable without seeing the graphic. No numbers are hard-coded; an error never shows stale data.
 
 ## 5. Design system
 

@@ -58,6 +58,24 @@ What the blueprint configures:
 
 Preview deployments get their own URLs (`hale-git-branch-….vercel.app`). They can only reach the API if that exact origin is added to `CORS_ORIGINS`. Wildcards are not supported, by design.
 
+## 4b. Keep it awake (GitHub Actions)
+
+Free plans sleep: Render spins the API down after ~15 idle minutes (the next visit waits ~1 min), and Neon suspends the database after 5 idle minutes (the next query waits ~0.5 s). Two workflows in `.github/workflows/` handle this:
+
+| Workflow | Runs | Keeps awake | Why |
+| --- | --- | --- | --- |
+| `keep-alive.yml` ("Keep API awake") | every 5 min, automatically | Render API (+ checks the website) | `/health` never touches the database, so Neon still sleeps |
+| `neon-warmup.yml` ("Warm up for a demo") | manually, for 10–240 min | Render API **and** Neon | Run it ~5 min before a demo or evaluation |
+
+Neon is deliberately **not** kept awake 24/7: Free includes 100 CU-hours/project/month (~400 h at 0.25 CU), so a constant ping would exhaust it mid-month and Neon would suspend the database until the next month. A cold database costs only ~0.5 s on the first History save; predictions never use it. Render: one always-on free service uses ~744 of the 750 free instance hours a month.
+
+Setup in GitHub → repo → Settings → Secrets and variables → Actions:
+
+- **Variables:** `HALE_API_URL` = `https://<service>.onrender.com` (required), `HALE_SITE_URL` = the Vercel URL (optional).
+- **Secrets:** `NEON_DATABASE_URL` = the pooled Neon string (only for the demo warm-up).
+
+Scheduled workflows run only from the default branch (`main`), are best-effort (GitHub may delay runs), and pause after 60 days without repo activity; re-enable them in the Actions tab. A failed keep-alive run means the API was unreachable even after retries; GitHub emails you.
+
 ## 5. Checklist
 
 - [ ] `https://<api>/v2/health` returns `ok`.

@@ -17,6 +17,7 @@ AI-Based Health Risk Scoring System for Preventive Healthcare.
 | [wearable-data.md](wearable-data.md) | Simulated smartwatch CSV export, `/v2/wearable/summary` derivation rules, import UI, limitations |
 | [deployment.md](deployment.md) | Deploying Hale: Vercel (website), Render (API, `render.yaml`), Neon (history), env vars, checklist |
 | [synthetic-data.md](synthetic-data.md) | Synthetic NHANES dataset: method, structure parity, fidelity / utility / privacy results, regeneration |
+| [presentation-guide.md](presentation-guide.md) | Presentation briefing: architecture, deployment, dataset, results table, smartwatch, limitations, jury Q&A and demo script |
 
 ## Status labels used in these docs
 

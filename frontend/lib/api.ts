@@ -6,6 +6,7 @@ import type {
   HistoryList,
   Mode,
   ModelMetricsResponse,
+  ModelVisualsResponse,
   PredictRequest,
   PredictResponse,
   WearableSummary,
@@ -179,6 +180,11 @@ export function clearHistory(): Promise<HistoryDeleteResponse> {
 
 export function getModelMetrics(): Promise<ModelMetricsResponse> {
   return request<ModelMetricsResponse>("/v2/model-metrics");
+}
+
+/** Precomputed chart data for the Model performance page (offline test-split aggregates only). */
+export function getModelVisuals(): Promise<ModelVisualsResponse> {
+  return request<ModelVisualsResponse>("/v2/model-visuals");
 }
 
 /** Summarises a smartwatch CSV export on the server (nothing is stored) and suggests model inputs. */

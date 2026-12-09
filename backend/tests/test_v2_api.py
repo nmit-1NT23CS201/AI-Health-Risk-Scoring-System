@@ -74,6 +74,40 @@ def test_model_metrics_are_offline_only(client):
     assert "exploratory_risk_bands" not in str(j)
 
 
+def test_model_visuals_match_locked_metrics(client):
+    j = client.get("/v2/model-visuals").json()
+    assert j["evaluation"] == "offline_held_out_nhanes_test_split" and len(j["configs"]) == 6
+    recs = {r["config_key"]: r for r in json.loads(config.DEFAULT_RESULTS_JSON.read_text())["results"]}
+    for key, c in j["configs"].items():
+        rec = recs[key]
+        assert c["threshold"] == rec["selected_threshold"] and c["n_test"] == rec["n_test"]
+        cf, stored = c["confusion"], rec["test_binary_at_optimized_threshold"]
+        assert {k: stored[k] for k in ("tp", "fp", "fn", "tn")} == cf
+        assert sum(cf.values()) == c["n_test"] == sum(c["histogram"]["positive"]) + sum(c["histogram"]["negative"])
+        assert sum(c["histogram"]["positive"]) == c["n_positive"] == cf["tp"] + cf["fn"]
+        assert len(c["histogram"]["edges"]) == len(c["histogram"]["positive"]) + 1
+        assert abs(c["roc_auc"] - rec["test_metrics"]["roc_auc"]) < 6e-4
+        roc = c["roc"]
+        assert roc[0][:2] == [0.0, 0.0] and roc[-1][:2] == [1.0, 1.0] and len(roc) <= 120
+        assert all(a[0] <= b[0] and a[1] <= b[1] for a, b in zip(roc, roc[1:]))  # monotone curve
+        # trapezoid AUC from the downsampled points stays close to the exact value
+        auc = sum((b[0] - a[0]) * (a[1] + b[1]) / 2 for a, b in zip(roc, roc[1:]))
+        assert abs(auc - c["roc_auc"]) < 0.01
+        assert sum(b["count"] for b in c["calibration"]) == c["n_test"]
+        assert c["shap_global"] and all(r["label"] for r in c["shap_global"])
+        assert [r["rank"] for r in c["shap_global"]] == sorted(r["rank"] for r in c["shap_global"])
+    assert "SEQN" not in json.dumps(j)  # aggregates only
+
+
+def test_model_visuals_reject_stale_asset(client, monkeypatch):
+    from backend.api.v2 import router as router_mod
+
+    monkeypatch.setattr(router_mod, "_visuals_cache", {})
+    monkeypatch.setattr(client.app.state.v2_registry, "results_sha256", "0" * 64)
+    r = client.get("/v2/model-visuals")
+    assert r.status_code == 503 and "not available" in r.json()["detail"]
+
+
 def test_features_endpoint(client):
     a = client.get("/v2/features/A").json()
     b = client.get("/v2/features/b").json()
@@ -100,7 +134,7 @@ def test_openapi_contains_only_v2_routes(client):
     spec = client.get("/openapi.json").json()
     assert spec["info"]["title"] == "Hale API" and spec["info"]["version"] == "2.0"
     paths = set(spec["paths"])
-    assert paths == {"/", "/health", "/v2/predict", "/v2/health", "/v2/model-metrics", "/v2/features/{mode}",
+    assert paths == {"/", "/health", "/v2/predict", "/v2/health", "/v2/model-metrics", "/v2/model-visuals", "/v2/features/{mode}",
                      "/v2/history", "/v2/history/{submission_id}", "/v2/wearable/summary"}
 
 
