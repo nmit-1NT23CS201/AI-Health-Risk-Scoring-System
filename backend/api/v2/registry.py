@@ -48,6 +48,13 @@ def sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
+def text_fingerprint(path: Path) -> str:
+    """SHA-256 of a text file with CRLF normalised to LF. Git (core.autocrlf) checks text files out with
+    CRLF on Windows and LF on Linux, so the raw-byte hash of the same commit differs between a developer
+    machine and the server; this fingerprint does not."""
+    return hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+
+
 def resolve_artifact(backend_dir: Path, recorded: str) -> Path:
     """artifact_paths in the JSON are backend-relative with Windows separators."""
     return backend_dir.joinpath(*PureWindowsPath(recorded).parts)

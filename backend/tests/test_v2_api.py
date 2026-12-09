@@ -99,13 +99,31 @@ def test_model_visuals_match_locked_metrics(client):
     assert "SEQN" not in json.dumps(j)  # aggregates only
 
 
-def test_model_visuals_reject_stale_asset(client, monkeypatch):
+def test_model_visuals_reject_stale_asset(client, monkeypatch, tmp_path):
     from backend.api.v2 import router as router_mod
 
+    other = tmp_path / "other_results.json"
+    other.write_text('{"results": []}', encoding="utf-8")
     monkeypatch.setattr(router_mod, "_visuals_cache", {})
-    monkeypatch.setattr(client.app.state.v2_registry, "results_sha256", "0" * 64)
+    monkeypatch.setattr(client.app.state.v2_registry, "results_path", other)
     r = client.get("/v2/model-visuals")
     assert r.status_code == 503 and "not available" in r.json()["detail"]
+
+
+def test_model_visuals_ignore_line_endings(client, monkeypatch, tmp_path):
+    """A results file checked out with CRLF (Windows) or LF (Linux) is the same file."""
+    from backend.api.v2 import router as router_mod
+    from backend.api.v2.registry import text_fingerprint
+
+    raw = config.DEFAULT_RESULTS_JSON.read_bytes().replace(b"\r\n", b"\n")
+    lf, crlf = tmp_path / "lf.json", tmp_path / "crlf.json"
+    lf.write_bytes(raw)
+    crlf.write_bytes(raw.replace(b"\n", b"\r\n"))
+    assert text_fingerprint(lf) == text_fingerprint(crlf)
+    for path in (lf, crlf):
+        monkeypatch.setattr(router_mod, "_visuals_cache", {})
+        monkeypatch.setattr(client.app.state.v2_registry, "results_path", path)
+        assert client.get("/v2/model-visuals").status_code == 200, path.name
 
 
 def test_features_endpoint(client):

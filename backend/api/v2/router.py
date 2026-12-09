@@ -14,7 +14,7 @@ from fastapi.responses import JSONResponse
 from backend.api.v2 import config, history, service, wearable
 from backend.api.v2.errors import HistoryUnavailableError, RegistryUnavailableError
 from backend.api.v2.preprocessing import FEATURE_SPECS, REQUIRED_FIELDS, input_field_names
-from backend.api.v2.registry import DISEASES, MODES, ModelRegistry
+from backend.api.v2.registry import DISEASES, MODES, ModelRegistry, text_fingerprint
 from backend.database import database
 from backend.api.v2.schemas import (
     HistoryDeleteResponse,
@@ -144,25 +144,27 @@ def model_metrics(registry: ModelRegistry = Depends(get_registry)):
 _visuals_cache: dict[str, dict] = {}
 
 
-def _load_visuals(results_sha256: str) -> dict | None:
+def _load_visuals(registry: ModelRegistry) -> dict | None:
     """Precomputed chart data (backend/ml/scripts/build_performance_visuals.py), cached per results
-    file. None when the asset is missing or was built from a different stage_1f_results.json."""
-    if results_sha256 not in _visuals_cache:
+    file. None when the asset is missing or was built from a different stage_1f_results.json (compared
+    by a line-ending independent fingerprint, so Windows-built assets match a Linux deployment)."""
+    fingerprint = text_fingerprint(registry.results_path)
+    if fingerprint not in _visuals_cache:
         path = config.ASSETS_DIR / "performance_visuals.json"
         try:
             payload = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             log.warning("model visuals asset missing or unreadable: %s", path.name)
             return None
-        if payload.get("source_results_sha256") != results_sha256:
+        if payload.get("source_results_fingerprint") != fingerprint:
             log.warning("model visuals asset is stale (built from a different results file)")
             return None
         for c in payload.get("configs", {}).values():
             for row in c.get("shap_global", []):
                 spec = FEATURE_SPECS.get(row["feature"])
                 row["label"] = spec.label if spec else row["feature"].replace("_", " ")
-        _visuals_cache[results_sha256] = payload
-    return _visuals_cache[results_sha256]
+        _visuals_cache[fingerprint] = payload
+    return _visuals_cache[fingerprint]
 
 
 @router.get("/model-visuals")
@@ -170,7 +172,7 @@ def model_visuals(registry: ModelRegistry = Depends(get_registry)):
     """Chart data for the Model performance page: ROC points, risk-score histograms, decile calibration,
     confusion counts at the locked threshold and the global SHAP ranking. Offline test-split aggregates
     only (no per-user data), verified against the loaded results file."""
-    payload = _load_visuals(registry.results_sha256)
+    payload = _load_visuals(registry)
     if payload is None:
         return JSONResponse(status_code=503, content={"detail": "Model visuals are not available."})
     return payload

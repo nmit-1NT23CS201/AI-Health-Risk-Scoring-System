@@ -23,7 +23,7 @@ import pandas as pd
 from sklearn.metrics import average_precision_score, brier_score_loss, roc_auc_score, roc_curve
 
 from backend.api.v2 import config
-from backend.api.v2.registry import ModelBundle, load_registry, sha256_file
+from backend.api.v2.registry import ModelBundle, load_registry, sha256_file, text_fingerprint
 
 OUT_PATH = config.ASSETS_DIR / "performance_visuals.json"
 PROCESSED_DIR = config.BACKEND_DIR / "ml" / "data" / "processed" / "nhanes_2021_2023"
@@ -177,7 +177,8 @@ def build() -> tuple[dict, list[str]]:
     payload = {
         "schema_version": SCHEMA_VERSION,
         "evaluation": "offline_held_out_nhanes_test_split",
-        "source_results_sha256": registry.results_sha256,
+        # line-ending independent, so an asset built on Windows matches a Linux checkout
+        "source_results_fingerprint": text_fingerprint(registry.results_path),
         "notes": [
             "Computed once, offline, from the locked models on the held-out NHANES test split; aggregates only.",
             "ROC points are [false positive rate, true positive rate, threshold], downsampled for display.",
