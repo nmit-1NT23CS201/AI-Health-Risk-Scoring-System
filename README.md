@@ -104,3 +104,5 @@ The tests never touch `backend/database/healthrisk.db` (they use a temporary dat
 ## Documentation
 
 Start at [`docs/README.md`](docs/README.md): architecture, data and features, ML pipeline and evaluation, explainability, API and database, and frontend. All new documentation belongs in `docs/` and must be updated with the code it describes.
+
+.\.venv\Scripts\python.exe -m uvicorn backend.api.main:app --reload

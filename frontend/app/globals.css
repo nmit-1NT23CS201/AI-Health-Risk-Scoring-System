@@ -1920,3 +1920,246 @@ button {
   font-family: var(--font-body);
   font-weight: 500;
 }
+/* ==========================================================================
+   Factor explanations, guidance, lab upload
+   ========================================================================== */
+.plain-summary {
+  margin: 10px 0 12px;
+  padding: 12px 16px;
+  border-radius: var(--radius-nested);
+  background: var(--accent-wash);
+  border: 1px solid var(--accent-line);
+  font-size: 0.88rem;
+  color: var(--text-dim);
+}
+
+.shap-row {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  font: inherit;
+  color: inherit;
+}
+
+.shap-row.open {
+  background: rgba(241, 245, 249, 0.9);
+}
+
+.shap-name .n {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.shap-name .n .flag {
+  display: inline-flex;
+  color: var(--amber-ink);
+}
+
+.shap-name .n .chev {
+  margin-left: auto;
+  color: var(--faint);
+  transition: transform 0.2s;
+}
+
+.shap-row.open .chev {
+  transform: rotate(180deg);
+}
+
+.kb-pill {
+  display: inline-block;
+  margin-right: 6px;
+  padding: 0 7px;
+  border-radius: var(--radius-pill);
+  font-size: 0.62rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  border: 1px solid;
+  vertical-align: 1px;
+}
+
+.kb-pill.modifiable {
+  color: var(--accent-ink);
+  background: var(--accent-wash);
+  border-color: var(--accent-line);
+}
+
+.kb-pill.clinical_marker {
+  color: var(--indigo-ink);
+  background: var(--indigo-wash);
+  border-color: var(--indigo-line);
+}
+
+.kb-pill.background {
+  color: var(--muted);
+  background: var(--well);
+  border-color: var(--hairline);
+}
+
+.shap-detail {
+  margin: 4px 8px 10px;
+  padding: 14px 16px;
+  border-radius: var(--radius-nested);
+  background: var(--well);
+  font-size: 0.83rem;
+  color: var(--text-dim);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.shap-detail p {
+  margin: 0;
+}
+
+.kb-line,
+.kb-tip {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+}
+
+.kb-line svg,
+.kb-tip svg {
+  flex-shrink: 0;
+  margin-top: 3px;
+  color: var(--faint);
+}
+
+.kb-tip svg {
+  color: var(--accent);
+}
+
+.kb-surprise {
+  display: flex;
+  gap: 10px;
+  padding: 11px 13px;
+  border-radius: 14px;
+  background: var(--amber-wash);
+  border: 1px solid var(--amber-line);
+  color: var(--text-dim);
+}
+
+.kb-surprise svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+  color: var(--amber-ink);
+}
+
+.kb-surprise p {
+  margin-top: 3px;
+}
+
+.guidance {
+  padding: 24px 28px;
+}
+
+.guidance-intro {
+  font-size: 0.88rem;
+  color: var(--muted);
+  margin-bottom: 14px;
+}
+
+.tip-list {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.tip {
+  display: flex;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: var(--radius-nested);
+  background: var(--well);
+}
+
+.tip-icon {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  color: var(--accent-ink);
+  background: var(--accent-wash);
+  border: 1px solid var(--accent-line);
+}
+
+.tip-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-family: var(--font-display);
+  font-weight: 700;
+  font-size: 0.92rem;
+}
+
+.tip-value {
+  font-family: var(--font-body);
+  font-weight: 500;
+  font-size: 0.74rem;
+  color: var(--muted);
+  padding: 1px 9px;
+  border-radius: var(--radius-pill);
+  background: #fff;
+  border: 1px solid var(--hairline);
+}
+
+.tip p {
+  margin: 3px 0 0;
+  font-size: 0.85rem;
+  color: var(--text-dim);
+}
+
+.tip-linked {
+  margin-top: 4px;
+  font-size: 0.74rem;
+  color: var(--faint);
+}
+
+.guidance-pro {
+  margin-top: 16px;
+}
+
+.banner-success {
+  border-color: var(--neg-line);
+  background: var(--neg-wash);
+}
+
+.banner-success svg {
+  color: var(--neg);
+}
+
+.lab-upload {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 12px;
+  padding: 12px 14px;
+  border-radius: var(--radius-nested);
+  border: 1.5px dashed var(--hairline-strong);
+  background: rgba(255, 255, 255, 0.5);
+  transition: border-color 0.2s, background 0.2s;
+}
+
+.lab-upload.drag {
+  border-color: var(--accent);
+  background: var(--accent-wash);
+}
+
+.lab-upload-hint {
+  font-size: 0.76rem;
+  color: var(--muted);
+}
+
+.field-autofill {
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--amber-ink);
+}

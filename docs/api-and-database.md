@@ -23,6 +23,7 @@ Environment: project `.venv` (Python 3.13). Pinned in `backend/requirements.txt`
 | `explain.py` | Live per-request SHAP (see [explainability-shap.md](explainability-shap.md)) |
 | `service.py` | encode → `predict_proba` → locked threshold → optional SHAP → optional persistence |
 | `history.py` | Maps results to/from `v2_assessments` rows (SQL lives in `database.py`) |
+| `lab_parser.py` | In-memory lab-report PDF parser (`pypdf` + regex) for Mode B biomarkers |
 | `router.py` | `/v2` routes; no business logic |
 | `errors.py` | Typed errors → HTTP (no `str(exc)` leaks) |
 | `tools/build_hypertension_a_background.py` | One-off builder for the SHAP background asset |
@@ -50,6 +51,7 @@ Soft failures (predictions still served, `/v2/health` returns 200 with `"degrade
 | GET | `/v2/history/{submission_id}` | One submission with stored inputs, encoded vector, imputed features | 200; 404 |
 | DELETE | `/v2/history/{submission_id}` | Delete one submission | 200; 404 |
 | DELETE | `/v2/history?confirm=true` | Delete all V2 history | 200; 422 unless `confirm=true` |
+| POST | `/v2/parse-lab-report` | Extract Mode B lab values from a digital lab-report PDF (raw request body, see §3.3) | 200; 413 over 5 MB; 415 not a PDF; 422 unreadable / password-protected |
 
 History routes need only the database, so they keep working while the model registry is unavailable.
 
@@ -62,6 +64,17 @@ Request: `{ "mode": "A" | "B", "diseases": [...] (default all three, unique, non
 - **`ignored_inputs`** makes leakage exclusions explicit: Hypertension A/B ignore `mean_sbp`/`mean_dbp`; Diabetes B ignores `hba1c`/`fasting_glucose`.
 - **No aggregate or 0-100 score exists.** The response is `submission_id`, `created_at` (UTC), `mode`, `results[]`, `history_saved`, `input_adjustments`, `warnings[]`, `disclaimer`.
 - **Persistence policy:** with `save_to_history=true` all rows of the submission are inserted in **one transaction after every prediction succeeded**. If persistence fails the endpoint still returns **200** with `history_saved=false` and an entry in the top-level `warnings` (no internal detail). `save_to_history=false` stores nothing.
+
+### 3.3 Lab report scanner (`POST /v2/parse-lab-report`)
+
+Pre-fills Mode B laboratory fields from a **digital** (text-selectable) lab-report PDF. Nothing is predicted here; the frontend puts the numbers into the form for the user to review and correct.
+
+- **Request:** the PDF as the **raw request body** with `Content-Type: application/pdf` (not multipart). This is deliberate: multipart parsing spools files above 1 MB to a temporary file on disk, whereas the raw body is read into memory only (`BytesIO`). Limit 5 MB (checked against `Content-Length` and again while streaming → 413); the body must contain `%PDF-` in its first 1 KB and any declared content type other than `application/pdf` / `application/x-pdf` / `application/octet-stream` is rejected (415). Encrypted or corrupt files return 422. At most 30 pages are read. The file is never written to disk, logged or sent to any third-party service.
+- **Extraction:** text via `pypdf`, then line-by-line, case-insensitive regex with common clinical and Indian lab aliases (HbA1c / glycated hemoglobin; FBS / fasting blood sugar / fasting glucose; total cholesterol / TC; HDL; LDL; triglycerides / TG; SGPT / ALT; SGOT / AST; albumin; creatinine; BUN / blood urea nitrogen (plain "Blood Urea" is converted to BUN); uric acid; Hb / hemoglobin; TLC / WBC; platelets; RDW-CV). Ratios, VLDL, non-HDL, post-prandial / random glucose, RDW-SD, MPV and urine tests are deliberately not matched. Values written with `<` or `>` are skipped.
+- **Units:** results are normalised to the units the models were trained on when a unit or magnitude clearly indicates otherwise (mmol/L → mg/dL for glucose, cholesterol, triglycerides; µmol/L → mg/dL for creatinine and uric acid; g/L → g/dL; HbA1c mmol/mol → %; cells/µL and lakh/cumm → ×10³/µL).
+- **Validation:** each value must fall inside the same hard bounds as `ModeBInputs` (read from the schema, so there is one source of truth); implausible values are dropped and mentioned in `unmatched_note`.
+- **Response:** `{ "extracted": {"<feature_name>": number, ...}, "matched_count": n, "converted": {"<feature_name>": "from mmol/L", ...}, "unmatched_note": string | null }`. A PDF with no selectable text (e.g. a scan) returns `matched_count: 0` and a message asking the user to enter values manually (no OCR).
+- **Limits:** heuristic text matching can miss unusual layouts or pick a wrong column; the UI therefore marks every filled field "Auto-filled — please verify".
 
 ### 3.2 Encoding contract (`preprocessing.py`, mirrors `nhanes_harmonizer.py`)
 
@@ -149,4 +162,5 @@ Functions: `create_v2_tables`, `save_v2_submission` (single transaction; all row
 | `test_v2_predict_parity.py` | Golden parity vs independent offline load (max diff 7.8e-16), full-test-split aggregate metrics vs `stage_1f_results.json` within 5e-5, threshold boundary, no double sigmoid |
 | `test_v2_shap.py` | Additivity, payload semantics, HTN-A background hygiene and premise check, concurrency, no pyplot, latency |
 | `test_v2_api.py`, `test_v2_history.py` | Endpoints, persistence, atomicity, failure policy, history CRUD, `v2_assessments` created by the lifespan (not at import), per-client isolation (list / fetch / delete / delete-all / pagination), backend selection, CORS `X-Client-ID` and `CORS_ORIGINS` |
+| `test_v2_lab_parser.py` | Alias extraction (incl. SGPT/SGOT/FBS/lakh), exclusions (ratios, VLDL, non-HDL, random glucose), SI conversions, bounds rejection, hand-built PDFs, 415/413/422 handling, no temporary files created |
 | `test_v2_api.py` (also) | `GET /`, `GET /health`, OpenAPI contains only the V2 route set, CORS allows only the frontend origins |

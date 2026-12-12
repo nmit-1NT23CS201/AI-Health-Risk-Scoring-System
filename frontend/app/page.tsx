@@ -8,6 +8,7 @@ import Navbar, { type TabId } from "@/components/Navbar";
 import AssessmentForm, { type SampleProfile } from "@/components/AssessmentForm";
 import DiseaseResultCard, { DisclaimerNote } from "@/components/DiseaseResultCard";
 import ResultsSkeleton from "@/components/ResultsSkeleton";
+import PreventiveGuidanceCard from "@/components/PreventiveGuidanceCard";
 import HistoryView from "@/components/HistoryView";
 import ModelPerformanceView from "@/components/ModelPerformanceView";
 import { ApiError, getFeatures, predict } from "@/lib/api";
@@ -263,6 +264,13 @@ export default function Home() {
                         units={units}
                       />
                     ))}
+
+                    <PreventiveGuidanceCard
+                      results={result.response.results}
+                      submitted={result.submitted}
+                      labels={labels}
+                      units={units}
+                    />
 
                     {result.response.history_saved && (
                       <div className="disclaimer" style={{ color: "var(--neg-ink)" }}>

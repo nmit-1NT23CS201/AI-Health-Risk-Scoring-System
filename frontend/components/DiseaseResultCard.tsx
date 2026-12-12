@@ -8,6 +8,8 @@ import { formatPercent } from "@/lib/form";
 import ThresholdGauge from "./ThresholdGauge";
 import ShapDivergingChart from "./ShapDivergingChart";
 import { FLOW, SPRING } from "@/lib/motion";
+import { KNOWLEDGE_BASE } from "@/lib/knowledgeBase";
+import type { Explanation } from "@/lib/types";
 
 const DISEASE_TITLE: Record<string, { title: string; sub: string }> = {
   cvd: { title: "Cardiovascular disease", sub: "Heart failure, coronary disease, angina, heart attack, stroke" },
@@ -18,6 +20,25 @@ const DISEASE_TITLE: Record<string, { title: string; sub: string }> = {
 /** Strip survey / guideline codes such as "(NHANES MCQ160B-F)" or "(JNC7-style, NHANES)" for display. */
 function plainDefinition(text: string): string {
   return text.replace(/\s*\([^)]*(NHANES|JNC7)[^)]*\)/g, "").replace(/\s+\./g, ".");
+}
+
+function joinNames(names: string[]): string {
+  if (names.length <= 1) return names[0] ?? "";
+  return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+}
+
+/** Plain-English summary of the top drivers (top_features are already ordered by influence). */
+function explanationSummary(expl: Explanation): string {
+  const ups = expl.top_features.filter((f) => f.direction === "raises_model_output").slice(0, 3);
+  const down = expl.top_features.find((f) => f.direction === "lowers_model_output");
+  const parts: string[] = [];
+  if (ups.length > 0) parts.push(`The factors pushing this estimate up the most are ${joinNames(ups.map((f) => f.label))}.`);
+  if (down) parts.push(`The biggest factor pulling it down is ${down.label}.`);
+  if (parts.length === 0) parts.push("No single factor stands out for this estimate.");
+  parts.push("These are statistical patterns in the survey data the model learned from, not causes.");
+  const surprising = [...ups, ...(down ? [down] : [])].some((f) => KNOWLEDGE_BASE[f.feature]?.counterIntuitiveNote);
+  if (surprising) parts.push("A few of these can look surprising; tap a factor below to see why.");
+  return parts.join(" ");
 }
 
 export const cardVariants: Variants = {
@@ -129,6 +150,7 @@ export default function DiseaseResultCard({
         </div>
         {expl ? (
           <>
+            <p className="plain-summary">{explanationSummary(expl)}</p>
             <ShapDivergingChart explanation={expl} submitted={submitted} units={units} />
             <Disclosure icon={<Info size={15} />} title="How to read this chart">
               <p>

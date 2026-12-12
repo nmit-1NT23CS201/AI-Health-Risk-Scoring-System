@@ -229,3 +229,9 @@ class HistoryDetail(BaseModel):
 class HistoryDeleteResponse(BaseModel):
     deleted_rows: int
     submission_id: str | None = None
+
+class LabReportParse(BaseModel):
+    extracted: dict[str, float] = Field(description="Mode B field name -> value in the units the form expects")
+    matched_count: int
+    converted: dict[str, str] = Field(default_factory=dict, description="Fields whose unit was converted, with the source unit")
+    unmatched_note: str | None = None

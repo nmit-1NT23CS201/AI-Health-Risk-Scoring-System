@@ -93,7 +93,7 @@ def test_openapi_contains_only_v2_routes(client):
     assert spec["info"]["title"] == "Preventive Health Risk Assessment API" and spec["info"]["version"] == "2.0"
     paths = set(spec["paths"])
     assert paths == {"/", "/health", "/v2/predict", "/v2/health", "/v2/model-metrics", "/v2/features/{mode}",
-                     "/v2/history", "/v2/history/{submission_id}"}
+                     "/v2/history", "/v2/history/{submission_id}", "/v2/parse-lab-report"}
 
 
 def test_cors_allows_frontend_origin_only(client):

@@ -1,10 +1,11 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { AlertCircle, ChevronDown, FlaskConical, Info, RotateCcw, Sparkles } from "lucide-react";
+import { AlertCircle, CheckCircle2, ChevronDown, FlaskConical, Info, Loader2, RotateCcw, Sparkles, Upload } from "lucide-react";
 import type { FeatureMeta, Mode } from "@/lib/types";
 import { buildInputs, formatNumber, type FormValues } from "@/lib/form";
+import { ApiError, parseLabReport } from "@/lib/api";
 import { hasOptionLabels, optionLabel, optionLabels } from "@/lib/labels";
 import ModeToggle from "./ModeToggle";
 import { FLOW, SPRING, TAP } from "@/lib/motion";
@@ -38,11 +39,13 @@ function Field({
   meta,
   value,
   error,
+  note,
   onChange,
 }: {
   meta: FeatureMeta;
   value: string;
   error?: string;
+  note?: string;
   onChange: (v: string) => void;
 }) {
   const id = `f-${meta.name}`;
@@ -140,7 +143,13 @@ function Field({
         />
         {meta.unit && <span className="input-unit">{meta.unit}</span>}
       </div>
-      {error ? <span className="field-error">{error}</span> : range && <span className="field-hint">{range}</span>}
+      {error ? (
+        <span className="field-error">{error}</span>
+      ) : note ? (
+        <span className="field-autofill">{note}</span>
+      ) : (
+        range && <span className="field-hint">{range}</span>
+      )}
     </div>
   );
 }
@@ -187,6 +196,11 @@ export default function AssessmentForm({
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [labsOpen, setLabsOpen] = useState(false);
   const [labsTouched, setLabsTouched] = useState(false);
+  const [autoFilled, setAutoFilled] = useState<Set<string>>(new Set());
+  const [uploading, setUploading] = useState(false);
+  const [dragOver, setDragOver] = useState(false);
+  const [labStatus, setLabStatus] = useState<{ kind: "success" | "warn" | "error"; text: string; extra?: string } | null>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
 
   const grouped = useMemo(() => {
     const known = new Set(GROUPS.flatMap((g) => g.names));
@@ -211,7 +225,45 @@ export default function AssessmentForm({
   // A mode switch drops stale validation messages.
   useEffect(() => {
     setErrors({});
+    setAutoFilled(new Set());
+    setLabStatus(null);
   }, [mode]);
+
+  async function handleLabFile(file: File | undefined) {
+    if (!file) return;
+    setLabStatus(null);
+    if (!(file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf"))) {
+      setLabStatus({ kind: "error", text: "Please choose a PDF file." });
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      setLabStatus({ kind: "error", text: "That PDF is larger than the 5 MB limit." });
+      return;
+    }
+    setUploading(true);
+    try {
+      const res = await parseLabReport(file);
+      const names = new Set(grouped.labs.map((f) => f.name));
+      const filled = Object.entries(res.extracted).filter(([name]) => names.has(name));
+      for (const [name, value] of filled) onValueChange(name, String(value));
+      setAutoFilled(new Set(filled.map(([name]) => name)));
+      if (filled.length > 0) {
+        setLabsOpen(true);
+        setLabStatus({
+          kind: "success",
+          text: `Filled ${filled.length} lab value${filled.length === 1 ? "" : "s"} from report. Please review before estimating risk.`,
+          extra: res.unmatched_note ?? undefined,
+        });
+      } else {
+        setLabStatus({ kind: "warn", text: res.unmatched_note ?? "No lab values were recognised in this report." });
+      }
+    } catch (e) {
+      setLabStatus({ kind: "error", text: e instanceof ApiError || e instanceof Error ? e.message : "Could not read the report." });
+    } finally {
+      setUploading(false);
+      if (fileRef.current) fileRef.current.value = "";
+    }
+  }
 
   function submit(e: React.FormEvent) {
     e.preventDefault();
@@ -228,6 +280,13 @@ export default function AssessmentForm({
 
   const setValue = (name: string, v: string) => {
     if (errors[name]) setErrors((prev) => ({ ...prev, [name]: "" }));
+    if (autoFilled.has(name)) {
+      setAutoFilled((prev) => {
+        const next = new Set(prev);
+        next.delete(name);
+        return next;
+      });
+    }
     onValueChange(name, v);
   };
 
@@ -310,6 +369,61 @@ export default function AssessmentForm({
                   </motion.span>
                 </span>
               </button>
+
+              <div
+                className={`lab-upload${dragOver ? " drag" : ""}`}
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setDragOver(true);
+                }}
+                onDragLeave={() => setDragOver(false)}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  setDragOver(false);
+                  void handleLabFile(e.dataTransfer.files?.[0]);
+                }}
+              >
+                <input
+                  ref={fileRef}
+                  type="file"
+                  accept="application/pdf,.pdf"
+                  hidden
+                  onChange={(e) => void handleLabFile(e.target.files?.[0])}
+                />
+                <button type="button" className="btn-ghost" disabled={uploading} onClick={() => fileRef.current?.click()}>
+                  {uploading ? <Loader2 size={14} className="spin" /> : <Upload size={14} />}
+                  {uploading ? "Reading report…" : "Upload Lab Report (PDF)"}
+                </button>
+                <span className="lab-upload-hint">
+                  or drop a digital PDF here. It is read in memory to find your values and is never stored.
+                </span>
+              </div>
+
+              <AnimatePresence initial={false}>
+                {labStatus && (
+                  <motion.div
+                    key="lab-status"
+                    initial={{ height: 0, opacity: 0 }}
+                    animate={{ height: "auto", opacity: 1 }}
+                    exit={{ height: 0, opacity: 0 }}
+                    transition={FLOW}
+                    style={{ overflow: "hidden" }}
+                  >
+                    <div
+                      className={`banner ${labStatus.kind === "success" ? "banner-success" : labStatus.kind === "warn" ? "banner-warn" : "banner-error"}`}
+                      role="status"
+                      style={{ marginTop: 12 }}
+                    >
+                      {labStatus.kind === "success" ? <CheckCircle2 size={16} /> : <AlertCircle size={16} />}
+                      <div>
+                        {labStatus.text}
+                        {labStatus.extra && <div style={{ marginTop: 4, fontSize: "0.8rem" }}>{labStatus.extra}</div>}
+                      </div>
+                    </div>
+                  </motion.div>
+                )}
+              </AnimatePresence>
+
               <AnimatePresence initial={false}>
                 {labsOpen && (
                   <motion.div
@@ -326,6 +440,7 @@ export default function AssessmentForm({
                           meta={f}
                           value={values[f.name] ?? ""}
                           error={errors[f.name]}
+                          note={autoFilled.has(f.name) ? "Auto-filled — please verify" : undefined}
                           onChange={(v) => setValue(f.name, v)}
                         />
                       ))}

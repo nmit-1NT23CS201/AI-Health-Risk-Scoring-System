@@ -4,6 +4,7 @@ import type {
   HistoryDeleteResponse,
   HistoryDetail,
   HistoryList,
+  LabParseResponse,
   Mode,
   ModelMetricsResponse,
   PredictRequest,
@@ -105,4 +106,13 @@ export function clearHistory(): Promise<HistoryDeleteResponse> {
 
 export function getModelMetrics(): Promise<ModelMetricsResponse> {
   return request<ModelMetricsResponse>("/v2/model-metrics");
+}
+
+/** Sends the PDF as the raw request body (never multipart) so the server can read it in memory only. */
+export function parseLabReport(file: File): Promise<LabParseResponse> {
+  return request<LabParseResponse>("/v2/parse-lab-report", {
+    method: "POST",
+    headers: { "Content-Type": file.type || "application/pdf" },
+    body: file,
+  });
 }

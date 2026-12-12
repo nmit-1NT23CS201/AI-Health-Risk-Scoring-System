@@ -7,9 +7,10 @@ from typing import Literal
 
 import annotated_types
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 
-from backend.api.v2 import config, history, service
+from backend.api.v2 import config, history, lab_parser, service
 from backend.api.v2.errors import HistoryUnavailableError, RegistryUnavailableError
 from backend.api.v2.preprocessing import FEATURE_SPECS, REQUIRED_FIELDS, input_field_names
 from backend.api.v2.registry import DISEASES, MODES, ModelRegistry
@@ -18,6 +19,7 @@ from backend.api.v2.schemas import (
     HistoryDeleteResponse,
     HistoryDetail,
     HistoryList,
+    LabReportParse,
     ModeAInputs,
     ModeBInputs,
     PredictRequest,
@@ -200,3 +202,35 @@ def delete_all_history(confirm: bool = Query(False), client_id: str = Depends(ge
     if not confirm:
         raise HTTPException(status_code=422, detail="Deleting all V2 history requires ?confirm=true.")
     return HistoryDeleteResponse(deleted_rows=_db(history.delete_all, client_id))
+
+# ----------------------------------------------------------------------------- lab report scanner
+_PDF_TYPES = {"application/pdf", "application/x-pdf", "application/octet-stream"}
+
+
+@router.post("/parse-lab-report", response_model=LabReportParse)
+async def parse_lab_report(request: Request):
+    """Extract Mode B lab values from a digital lab-report PDF, entirely in memory.
+
+    The PDF is sent as the raw request body (Content-Type: application/pdf), not multipart: multipart
+    parsing spools larger uploads to a temporary file on disk, which this endpoint must never do.
+    Nothing is stored or forwarded; only the extracted numbers are returned for the user to review.
+    """
+    ctype = (request.headers.get("content-type") or "").split(";")[0].strip().lower()
+    if ctype and ctype not in _PDF_TYPES:
+        raise HTTPException(status_code=415, detail="Please upload a PDF file.")
+    declared = request.headers.get("content-length")
+    limit = lab_parser.MAX_PDF_BYTES
+    if declared and declared.isdigit() and int(declared) > limit:
+        raise HTTPException(status_code=413, detail="The PDF is larger than the 5 MB limit.")
+    data = bytearray()
+    async for chunk in request.stream():
+        data += chunk
+        if len(data) > limit:
+            raise HTTPException(status_code=413, detail="The PDF is larger than the 5 MB limit.")
+    raw = bytes(data)
+    if b"%PDF-" not in raw[:1024]:
+        raise HTTPException(status_code=415, detail="This file is not a PDF.")
+    try:
+        return await run_in_threadpool(lab_parser.parse_lab_report, raw)
+    except lab_parser.PdfReadError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None

@@ -42,12 +42,14 @@ frontend/
 │   ├── ThresholdGauge.tsx         # animated probability bar with a pin at the locked threshold
 │   ├── ShapDivergingChart.tsx     # diverging bars (relative magnitude only)
 │   ├── ResultsSkeleton.tsx        # shimmer state while /v2/predict runs
+│   ├── PreventiveGuidanceCard.tsx # "What you can focus on" tips + clinician recommendation
 │   ├── HistoryView.tsx            # saved assessments: list, detail drawer, delete, clear all
 │   └── ModelPerformanceView.tsx   # offline evaluation for all six configurations
 └── lib/
     ├── types.ts          # interfaces mirroring backend/api/v2/schemas.py and router responses
     ├── api.ts            # typed client for every /v2 endpoint used + ApiError mapping
     ├── form.ts           # builds request `inputs` from backend field metadata; number formatting
+    ├── knowledgeBase.ts  # per-factor plain-English meaning, healthy reference, tips, surprising-direction notes
     ├── labels.ts         # display-only labels (education levels, capitalised options)
     └── motion.ts         # shared spring / flow transitions
 ```
@@ -76,12 +78,16 @@ There is one route (`/`); the three tabs are client-side views, not URLs.
 - Required: `age`, `gender`, `bmi`. Everything else is optional; empty fields are omitted from the request and the backend sends them to the model as missing. Client-side checks use the backend's hard bounds; the backend remains authoritative (422 messages are shown too).
 - **Quick-fill sample profiles** (lower/higher-risk, per mode) are demonstration data in `page.tsx`; their option strings are the backend's allowed values.
 - "Save this assessment to history" (default on) sends `save_to_history`. While it is checked, an animated optional **Patient name** field appears (placeholder "e.g., Aarav Sharma"); the trimmed name is sent as `patient_name` only when saving is on and the field is non-empty.
+- **Lab report scanner (Mode B):** an "Upload Lab Report (PDF)" button / drop zone under the laboratory section sends the PDF to `POST /v2/parse-lab-report` (raw body; read in server memory only, never stored). Matched fields are filled, the section opens, each filled field shows "Auto-filled — please verify" until edited, and a banner says e.g. "Filled 9 lab values from report. Please review before estimating risk." (plus what was not found). Scanned/image PDFs give a friendly "no selectable text" message; nothing is predicted until the user submits.
 - **Missing-labs nudge:** in Mode B, when fewer than 4 laboratory fields are filled, a soft-amber, non-blocking banner explains that Mode A gives a more reliable estimate without lab results, with a one-click "Switch to Mode A" button (Phase 2 found Mode B estimates drift lower when labs are omitted).
 - **Results**: three independent cards (CVD, Diabetes, Hypertension), staggered entrance, shimmer skeleton while loading. There is **no overall score or composite tier anywhere**.
   - *Decision pill*: "At or above screening threshold" (coral) / "Below screening threshold" (emerald), from `decision_label`.
   - *Estimated probability* with an animated bar and a pin at the locked threshold (adaptive scale so low probabilities stay readable).
   - *What this estimates*: the backend's `target_definition` (e.g. CVD is a self-reported prior diagnosis).
   - *Key Contributing Factors*: a diverging bar chart centred at 0 (right = raises model output, left = lowers it). **Relative magnitude only**: no `%`, no numeric probability, never described as a change in probability. An expandable "How to read this chart" shows `output_space`, `method`, `reference_population` and `notice`. Features the user did not provide are labelled "not provided".
+  - *Plain-English summary* above the chart names the top 2–3 factors pushing the estimate up and the biggest one pulling it down, and states they are statistical patterns, not causes.
+  - *Factor details:* each bar row is clickable. It tags the factor (Lifestyle factor / Clinical marker / Background factor) and expands to the factor's plain-English meaning, a healthy reference, how it affects this estimate, a "Preventive tip" (only when the user's own value is in a range worth acting on) and, for factors whose direction can look surprising (total and LDL cholesterol, diastolic pressure, alcohol, smoking), a "Why this can look surprising" note. Examples: lower total cholesterol raising CVD/diabetes estimates is explained as largely reflecting cholesterol-lowering medicine among people already diagnosed; higher diastolic pressure lowering a diabetes estimate as an age/treatment-related survey pattern; "former" smokers/drinkers appearing higher than current ones as people quitting after health problems. None of this is presented as a medical benefit or as a reason to change a number in that direction.
+  - *What you can focus on* (`PreventiveGuidanceCard`, below the three cards): aggregates the user's own **modifiable** factors that pushed estimates up (deduplicated, ranked by relative influence across conditions) into 3–5 practical tips tied to their submitted values (topped up with general tips when fewer apply), and, if any condition is at or above its threshold, a calm recommendation to share the results with a qualified healthcare professional. Content lives in `lib/knowledgeBase.ts`; it is general preventive guidance, not medical advice, and is frontend-only (no API or model change).
   - *Model Notes* (collapsible, **hidden when empty**): `warnings`, "Provided but not used for this condition" (`ignored_inputs`, e.g. blood pressure for Hypertension, HbA1c/glucose for Diabetes B) and "Missing fields" (`imputed_features`, only when any). Algorithm, version, artifact hash and the locked threshold are no longer shown.
   - *What this estimates* shows the backend definition with survey/guideline codes such as "(NHANES MCQ160B-F)" stripped for display. "How to read this chart" is a plain two-sentence explanation (relative influence within the chart only; not a percentage-point change in probability; not cause and effect); the technical block (output space, method, reference) is not shown.
   - Top-level `warnings`, `input_adjustments` (e.g. age top-coding), a "Saved to history" note and the research-prototype `disclaimer` are shown under the cards.
