@@ -25,6 +25,8 @@ _XGB = "XGBClassifier"
 
 
 def unwrap_base_estimator(model):
+    if not hasattr(model, "calibrated_classifiers_"):
+        return model
     cc = model.calibrated_classifiers_[0]
     est = getattr(cc, "estimator", None)
     if est is None:

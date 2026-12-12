@@ -143,15 +143,18 @@ def test_threshold_boundary_is_inclusive_and_probability_untouched(registry, key
 
 
 @pytest.mark.parametrize("key", CONFIGS)
-def test_sigmoid_is_inside_the_artifact_not_applied_again(registry, key):
-    """Calibrated output differs from the uncalibrated base estimator => calibration lives in the
-    artifact, and the API returns it verbatim (checked above), i.e. it is applied exactly once."""
+def test_calibration_lives_in_artifact_and_is_not_reapplied(registry, key):
+    """For sigmoid artifacts, calibrated output differs from the uncalibrated base; for raw artifacts,
+    the base estimator ships directly; in both cases the API returns model.predict_proba verbatim."""
     b = _bundle(registry, key)
     df = load_split_frame(key).head(200)
     X = df[list(b.features)]
     cal = b.model.predict_proba(X)[:, 1]
     base = unwrap_base_estimator(b.model).predict_proba(X)[:, 1]
-    assert np.abs(cal - base).max() > 1e-3
+    if b.record["selected_calibration_method"] == "sigmoid":
+        assert np.abs(cal - base).max() > 1e-3
+    else:
+        assert np.allclose(cal, base, rtol=0, atol=1e-12)
     api = service.predict_proba_frame(b, X)
     assert np.allclose(api, cal, rtol=0, atol=1e-12)  # RF thread-summation order may differ at ~1e-17
 

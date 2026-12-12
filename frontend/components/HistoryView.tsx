@@ -12,7 +12,7 @@ import {
   getHistoryDetail,
 } from "@/lib/api";
 import { formatPercent, formatProbabilityAndThreshold } from "@/lib/form";
-import { FLOW, SPRING } from "@/lib/motion";
+import { EASE_OUT_EXPO, FLOW, SPRING_GENTLE } from "@/lib/motion";
 import { displayValue } from "@/lib/labels";
 import type { Disease, FeatureMeta, HistoryDetail, HistorySubmission, Mode } from "@/lib/types";
 
@@ -204,7 +204,7 @@ function SubmissionCard({
       animate={{ opacity: 1, y: 0 }}
       exit={{ opacity: 0, scale: 0.97 }}
       whileHover={{ y: -2 }}
-      transition={SPRING}
+      transition={SPRING_GENTLE}
       className="glass hist-card"
     >
       <div className="hist-top">
@@ -272,7 +272,11 @@ function SubmissionCard({
             </button>
           )}
           <button type="button" className="icon-btn" aria-label={open ? "Hide details" : "Show details"} onClick={onToggle}>
-            <motion.span animate={{ rotate: open ? 180 : 0 }} style={{ display: "inline-flex" }}>
+            <motion.span
+              animate={{ rotate: open ? 180 : 0 }}
+              transition={{ duration: 0.2, ease: EASE_OUT_EXPO }}
+              style={{ display: "inline-flex" }}
+            >
               <ChevronDown size={18} aria-hidden />
             </motion.span>
           </button>

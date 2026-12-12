@@ -1,7 +1,7 @@
-target,mode,model,source_stage,calibration,isotonic_preferred_on_validation,opt_threshold,val_brier_oof,test_roc_auc,test_pr_auc,test_brier,test_ece,default_sens_050,default_spec_050,opt_sens,opt_spec,opt_prec,opt_npv,opt_f1,opt_bal_acc
-cvd,mode_a,XGBoost,Stage 1E-2,sigmoid,False,0.09,0.0968,0.8153,0.3939,0.0932,0.0281,0.1014,0.9854,0.7838,0.6846,0.2642,0.9563,0.3952,0.7342
-cvd,mode_b,XGBoost,Stage 1E-2,sigmoid,False,0.1,0.0914,0.8285,0.4447,0.0894,0.0277,0.1892,0.9844,0.7432,0.75,0.3005,0.9529,0.428,0.7466
-diabetes,mode_a,XGBoost,Stage 1E-2,sigmoid,False,0.18,0.1253,0.8004,0.4186,0.1344,0.0711,0.2289,0.95,0.6747,0.7714,0.4118,0.9091,0.5114,0.7231
-diabetes,mode_b,XGBoost,Stage 1E-2,sigmoid,False,0.21,0.1117,0.8385,0.5242,0.1236,0.0549,0.2771,0.9543,0.6145,0.8586,0.5075,0.9038,0.5559,0.7365
+target,mode,model,source_stage,calibration,isotonic_preferred_on_validation,opt_threshold,val_brier_selected,test_roc_auc,test_pr_auc,test_brier,test_ece,default_sens_050,default_spec_050,opt_sens,opt_spec,opt_prec,opt_npv,opt_f1,opt_bal_acc
+cvd,mode_a,XGBoost,Stage 1E-2,raw,False,0.11,0.0937,0.8153,0.3939,0.0918,0.0178,0.0608,0.9912,0.7838,0.6689,0.2549,0.9554,0.3847,0.7264
+cvd,mode_b,XGBoost,Stage 1E-2,raw,False,0.14,0.0885,0.8285,0.4447,0.0883,0.0161,0.1284,0.9932,0.7432,0.7617,0.3107,0.9535,0.4382,0.7525
+diabetes,mode_a,XGBoost,Stage 1E-2,raw,False,0.16,0.123,0.8004,0.4186,0.1305,0.0399,0.1807,0.9586,0.7651,0.6814,0.3629,0.9244,0.4922,0.7232
+diabetes,mode_b,XGBoost,Stage 1E-2,raw,False,0.27,0.1098,0.8385,0.5242,0.1194,0.0317,0.253,0.9614,0.6084,0.8614,0.5101,0.9027,0.5549,0.7349
 hypertension,mode_a,Logistic Regression,Stage 1E-2,sigmoid,False,0.44,0.1921,0.7741,0.6991,0.1925,0.0425,0.6489,0.7433,0.7379,0.6899,0.6576,0.7654,0.6954,0.7139
 hypertension,mode_b,XGBoost,Stage 1E-2,sigmoid,False,0.46,0.1843,0.7887,0.7216,0.1869,0.0321,0.6692,0.7556,0.7074,0.7207,0.6715,0.7532,0.689,0.7141

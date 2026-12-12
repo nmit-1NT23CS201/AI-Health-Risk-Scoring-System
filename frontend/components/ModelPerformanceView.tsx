@@ -1,10 +1,10 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { motion } from "framer-motion";
+import { AnimatePresence, motion } from "framer-motion";
 import { AlertCircle, BarChart3, ChevronDown, Info, RotateCcw } from "lucide-react";
 import { getModelMetrics, getModelVisuals } from "@/lib/api";
-import { SPRING } from "@/lib/motion";
+import { EASE_OUT_EXPO, SPRING_SNAPPY, STAGGER_CONTAINER, STAGGER_ITEM } from "@/lib/motion";
 import type { Disease, Mode, ModelConfigMetrics, ModelMetricsResponse, ModelVisualsResponse } from "@/lib/types";
 import { CalibrationChart, GlobalShapChart, OutcomeGrid, RocChart, SeparationChart } from "@/components/PerformanceCharts";
 
@@ -182,11 +182,13 @@ function MetricGroup({ scopeId, title, rows, a, b }: { scopeId: string; title: s
 
 /* ------------------------------------------------------------------ selector */
 function Choice<T extends string>({
+  idPrefix,
   label,
   options,
   value,
   onChange,
 }: {
+  idPrefix: string;
   label: string;
   options: { id: T; title: string; sub?: string }[];
   value: T;
@@ -226,6 +228,7 @@ function Choice<T extends string>({
             onClick={() => onChange(o.id)}
             onKeyDown={(e) => onKeyDown(e, i)}
           >
+            {on && <motion.span layoutId={`pv-pill-${idPrefix}`} className="pv-choice-pill" transition={SPRING_SNAPPY} aria-hidden />}
             {o.title}
             {o.sub && <small>{o.sub}</small>}
           </button>
@@ -285,18 +288,25 @@ function Kpis({ m }: { m: ModelConfigMetrics }) {
     },
   ];
   return (
-    <div className="pv-kpis" role="list" aria-label="Headline test-set metrics">
+    <motion.div
+      className="pv-kpis"
+      role="list"
+      aria-label="Headline test-set metrics"
+      variants={STAGGER_CONTAINER}
+      initial="hidden"
+      animate="show"
+    >
       {items.map((it) => (
-        <div key={it.k} className="pv-kpi" role="listitem">
+        <motion.div key={it.k} className="pv-kpi" role="listitem" variants={STAGGER_ITEM}>
           <div className="pv-kpi-k">
             {it.k}
             {it.tag && <span className={`pv-tag ${it.tag.cls}`}>{it.tag.label}</span>}
           </div>
           <div className="pv-kpi-v">{it.v}</div>
           <div className="pv-kpi-sub">{it.sub}</div>
-        </div>
+        </motion.div>
       ))}
-    </div>
+    </motion.div>
   );
 }
 
@@ -466,8 +476,8 @@ export default function ModelPerformanceView() {
       {!loading && metrics && (
         <div className="pv-page">
           <div className="pv-toolbar">
-            <Choice label="Condition" options={DISEASES.map((d) => ({ id: d.id, title: d.short }))} value={disease} onChange={setDisease} />
-            <Choice label="Input mode" options={MODES} value={mode} onChange={setMode} />
+            <Choice idPrefix="disease" label="Condition" options={DISEASES.map((d) => ({ id: d.id, title: d.short }))} value={disease} onChange={setDisease} />
+            <Choice idPrefix="mode" label="Input mode" options={MODES} value={mode} onChange={setMode} />
             {m && (
               <div className="pv-meta">
                 <span>
@@ -488,47 +498,50 @@ export default function ModelPerformanceView() {
               <span>Evaluation results for this model are not available.</span>
             </div>
           ) : (
-            <motion.div
-              key={`${disease}-${mode}`}
-              initial={{ opacity: 0, y: 6 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={SPRING}
-              className="pv-body"
-            >
-              <Kpis m={m} />
+            <AnimatePresence mode="wait" initial={false}>
+              <motion.div
+                key={`${disease}-${mode}`}
+                initial={{ opacity: 0, y: 6 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -4 }}
+                transition={{ duration: 0.16, ease: EASE_OUT_EXPO }}
+                className="pv-body"
+              >
+                <Kpis m={m} />
 
-              {visualsError && (
-                <div className="banner banner-info" role="status">
-                  <Info size={16} aria-hidden />
-                  <span>Charts are not available from the API right now; the numbers below are unaffected.</span>
-                </div>
-              )}
+                {visualsError && (
+                  <div className="banner banner-info" role="status">
+                    <Info size={16} aria-hidden />
+                    <span>Charts are not available from the API right now; the numbers below are unaffected.</span>
+                  </div>
+                )}
 
-              {v && (
-                <div className="pv-grid">
-                  <Card title="Who gets flagged" question={`What happens to the test group at the threshold of ${v.threshold}?`}>
-                    <OutcomeGrid c={v} conditionName={meta.noun} />
-                  </Card>
-                  <Card title="ROC curve" question="How well does the model separate cases from non-cases at every possible cut-off?">
-                    <RocChart c={v} other={vOther} />
-                  </Card>
-                  <Card title="Risk score separation" question="Do people with the condition get higher scores than people without it?">
-                    <SeparationChart c={v} />
-                  </Card>
-                  <Card title="Calibration" question="When the model says 20%, do about 20% really have the condition?">
-                    <CalibrationChart c={v} brier={m.test_metrics.brier_score} ece={m.test_metrics.ece} />
-                  </Card>
-                  <Card title="What the model relies on" question="Which inputs drive this model's estimates overall (global SHAP)?">
-                    <GlobalShapChart c={v} />
-                  </Card>
-                  {ma && mb && (
-                    <Card title="Mode A vs Mode B" question={`What do lab results add for ${meta.noun}?`}>
-                      <ModeCompare a={ma} b={mb} current={mode} />
+                {v && (
+                  <div className="pv-grid">
+                    <Card title="Who gets flagged" question={`What happens to the test group at the threshold of ${v.threshold}?`}>
+                      <OutcomeGrid c={v} conditionName={meta.noun} />
                     </Card>
-                  )}
-                </div>
-              )}
-            </motion.div>
+                    <Card title="ROC curve" question="How well does the model separate cases from non-cases at every possible cut-off?">
+                      <RocChart c={v} other={vOther} />
+                    </Card>
+                    <Card title="Risk score separation" question="Do people with the condition get higher scores than people without it?">
+                      <SeparationChart c={v} />
+                    </Card>
+                    <Card title="Calibration" question="When the model says 20%, do about 20% really have the condition?">
+                      <CalibrationChart c={v} brier={m.test_metrics.brier_score} ece={m.test_metrics.ece} />
+                    </Card>
+                    <Card title="What the model relies on" question="Which inputs drive this model's estimates overall (global SHAP)?">
+                      <GlobalShapChart c={v} />
+                    </Card>
+                    {ma && mb && (
+                      <Card title="Mode A vs Mode B" question={`What do lab results add for ${meta.noun}?`}>
+                        <ModeCompare a={ma} b={mb} current={mode} />
+                      </Card>
+                    )}
+                  </div>
+                )}
+              </motion.div>
+            </AnimatePresence>
           )}
 
           <details className="pv-method">

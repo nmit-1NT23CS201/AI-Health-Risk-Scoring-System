@@ -11,6 +11,7 @@ import HistoryView from "@/components/HistoryView";
 import ModelPerformanceView from "@/components/ModelPerformanceView";
 import { ApiError, getFeatures, predict } from "@/lib/api";
 import { buildInputs, type FormValues } from "@/lib/form";
+import { EASE_OUT_EXPO } from "@/lib/motion";
 import type { FeatureMeta, Inputs, Mode, PredictResponse, WearableSummary } from "@/lib/types";
 
 /* Quick-fill demo profiles (sample data only; option strings are the backend's allowed values). */
@@ -218,10 +219,10 @@ export default function Home() {
               role="tabpanel"
               aria-labelledby={tabId(tab)}
               className={tab === "assessment" ? "view view-fixed" : "view view-scroll"}
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              transition={{ duration: 0.15 }}
+              initial={{ opacity: 0, y: 6 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -4 }}
+              transition={{ duration: 0.18, ease: EASE_OUT_EXPO }}
             >
               {tab === "assessment" && (
                 <div className="workspace">

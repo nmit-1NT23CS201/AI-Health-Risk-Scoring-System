@@ -3,7 +3,7 @@
 import { useRef } from "react";
 import { motion } from "framer-motion";
 import type { Mode } from "@/lib/types";
-import { SPRING, TAP } from "@/lib/motion";
+import { SPRING_SNAPPY, TAP } from "@/lib/motion";
 
 const OPTIONS: { id: Mode; title: string; sub: string }[] = [
   { id: "A", title: "Basic", sub: "Profile, vitals, lifestyle" },
@@ -56,7 +56,7 @@ export default function ModeToggle({
           onClick={() => onChange(o.id)}
           onKeyDown={(e) => onKeyDown(e, i)}
         >
-          {mode === o.id && <motion.span layoutId="mode-pill" className="segment-pill" transition={SPRING} />}
+          {mode === o.id && <motion.span layoutId="mode-pill" className="segment-pill" transition={SPRING_SNAPPY} />}
           <span className="segment-body">
             <span className="segment-title">
               Mode {o.id} · {o.title}

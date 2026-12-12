@@ -1,8 +1,8 @@
 """
 calibrate_and_optimize_thresholds.py
 ====================================
-Stage 1F — Model-family selection (by CV), probability calibration, validation-set
-threshold selection, and the single final test evaluation.
+Stage 1F — Model-family selection (by CV), probability calibration (raw vs sigmoid),
+validation-set threshold selection, and the single final test evaluation.
 
 PROTOCOL
 1. Family selection (per configuration): among the tuned candidates of Stage 1E-2
@@ -10,18 +10,19 @@ PROTOCOL
    pick the one with the highest mean 5-fold CV ROC-AUC on the tuning pool
    (TRAIN + VALIDATION). Test metrics play no role.
 2. The chosen configuration (hyperparameters) is cloned and refitted on TRAIN only.
-3. Calibration is compared on VALIDATION with 5-fold out-of-fold (OOF) predictions produced
-   by EXACTLY the calibrator that ships:
+3. Calibration is compared on VALIDATION with raw base probabilities vs 5-fold
+   out-of-fold (OOF) predictions produced by the sigmoid calibrator:
        CalibratedClassifierCV(FrozenEstimator(base), method=m).fit(X_val[tr], y_val[tr])
-   for m in {sigmoid, isotonic}; raw base probabilities are reported for reference.
-   The shipped method is sigmoid (Platt) by policy; the report states explicitly whether
-   isotonic would have been preferred by the comparison rule.
-4. The operating threshold is chosen on the sigmoid OOF validation probabilities
-   (grid 0.05..0.95 step 0.01; constraint sensitivity >= 0.65 and specificity >= 0.65;
-   maximise Youden's J, ties by F2 then F1; fallback max Youden's J).
-5. The deployed calibrator is fitted on the FULL validation split; its in-sample
-   validation sensitivity/specificity at the locked threshold are recorded next to the
-   OOF values as a reproduction check.
+   for m in {sigmoid, isotonic}. Sigmoid (Platt) scaling is used unless 5-fold OOF
+   sigmoid degrades BOTH validation Brier score and ECE relative to raw base
+   probabilities, in which case the raw base estimator is kept.
+4. The operating threshold is chosen on the selected validation probabilities
+   (raw or sigmoid OOF; grid 0.05..0.95 step 0.01; constraint sensitivity >= 0.65 and
+   specificity >= 0.65; maximise Youden's J, ties by F2 then F1; fallback max Youden's J).
+5. When sigmoid is selected, the deployed calibrator is fitted on the FULL validation
+   split; its in-sample validation sensitivity/specificity at the locked threshold are
+   recorded next to the OOF values as a reproduction check. When raw is selected, the
+   TRAIN-fitted base model ships directly.
 6. Only after all six artifacts are saved and their thresholds locked is the TEST split
    loaded, and each final calibrated model is evaluated on it exactly once.
 
@@ -208,9 +209,15 @@ def select_family(cands: list[dict]) -> dict:
 
 
 # ─── Artifact contract ───────────────────────────────────────────────────────
-def check_artifact(model, features: list[str]) -> None:
-    assert isinstance(model, CalibratedClassifierCV) and model.method == SHIPPED_METHOD
-    assert len(model.calibrated_classifiers_) == 1, "expected exactly one calibrated classifier"
+def check_artifact(model, features: list[str], cal_method: str) -> None:
+    if cal_method == "sigmoid":
+        assert isinstance(model, CalibratedClassifierCV) and model.method == "sigmoid"
+        assert len(model.calibrated_classifiers_) == 1, "expected exactly one calibrated classifier"
+    elif cal_method == "raw":
+        assert not isinstance(model, CalibratedClassifierCV), "raw artifact must not be wrapped in CalibratedClassifierCV"
+        assert hasattr(model, "predict_proba"), "raw artifact must implement predict_proba"
+    else:
+        raise ValueError(f"Unsupported calibration method: {cal_method}")
     assert list(model.classes_) == [0, 1], model.classes_
     assert list(model.feature_names_in_) == list(features), "feature_names_in_ mismatch"
     p = model.predict_proba(pd.DataFrame([[np.nan] * len(features)], columns=features))[:, 1]
@@ -253,30 +260,47 @@ def run_stage_1f() -> None:
         p_sig = oof_calibrated_probs(base, X_val, y_val, "sigmoid")
         p_iso = oof_calibrated_probs(base, X_val, y_val, "isotonic")
         m_raw, m_sig, m_iso = (probability_metrics(y_val, p) for p in (p_raw, p_sig, p_iso))
-        iso_preferred = (m_iso["brier_score"] < m_sig["brier_score"] - 0.001) and (m_iso["ece"] < m_sig["ece"] - 0.005)
-        cal_rationale = (
-            f"Shipped method is sigmoid (Platt) by policy. Validation 5-fold OOF using the shipped calibrator "
-            f"construction: sigmoid Brier={m_sig['brier_score']:.4f}/ECE={m_sig['ece']:.4f}, isotonic "
-            f"Brier={m_iso['brier_score']:.4f}/ECE={m_iso['ece']:.4f}, raw Brier={m_raw['brier_score']:.4f}/"
-            f"ECE={m_raw['ece']:.4f}. Isotonic "
-            + ("WOULD have been preferred by the rule (Brier lower by >0.001 and ECE lower by >0.005)."
-               if iso_preferred else "was not preferred by the rule (needs Brier -0.001 and ECE -0.005).")
-        )
-        log.info("  OOF val  raw Brier=%.4f ECE=%.4f | sigmoid Brier=%.4f ECE=%.4f | isotonic Brier=%.4f ECE=%.4f",
-                 m_raw["brier_score"], m_raw["ece"], m_sig["brier_score"], m_sig["ece"], m_iso["brier_score"], m_iso["ece"])
+
+        sigmoid_worsens_both = (m_sig["brier_score"] > m_raw["brier_score"]) and (m_sig["ece"] > m_raw["ece"])
+        selected_cal_method = "raw" if sigmoid_worsens_both else SHIPPED_METHOD
+        m_selected = m_raw if selected_cal_method == "raw" else m_sig
+        p_selected = p_raw if selected_cal_method == "raw" else p_sig
+
+        iso_preferred = (m_iso["brier_score"] < m_selected["brier_score"] - 0.001) and (m_iso["ece"] < m_selected["ece"] - 0.005)
+        if selected_cal_method == "raw":
+            cal_rationale = (
+                f"Selected raw (uncalibrated) base probabilities because 5-fold OOF sigmoid degraded BOTH validation "
+                f"Brier score ({m_raw['brier_score']:.4f} -> {m_sig['brier_score']:.4f}) and ECE "
+                f"({m_raw['ece']:.4f} -> {m_sig['ece']:.4f}); isotonic Brier={m_iso['brier_score']:.4f}/"
+                f"ECE={m_iso['ece']:.4f}. Isotonic "
+                + ("WOULD have been preferred by the rule (Brier lower by >0.001 and ECE lower by >0.005)."
+                   if iso_preferred else "was not preferred over raw by the rule (needs Brier -0.001 and ECE -0.005).")
+            )
+        else:
+            cal_rationale = (
+                f"Selected sigmoid (Platt) calibration because 5-fold OOF sigmoid improved or held validation calibration "
+                f"relative to raw (raw Brier={m_raw['brier_score']:.4f}/ECE={m_raw['ece']:.4f} -> "
+                f"sigmoid Brier={m_sig['brier_score']:.4f}/ECE={m_sig['ece']:.4f}); isotonic "
+                f"Brier={m_iso['brier_score']:.4f}/ECE={m_iso['ece']:.4f}. Isotonic "
+                + ("WOULD have been preferred by the rule (Brier lower by >0.001 and ECE lower by >0.005)."
+                   if iso_preferred else "was not preferred by the rule (needs Brier -0.001 and ECE -0.005).")
+            )
+        log.info("  OOF val  raw Brier=%.4f ECE=%.4f | sigmoid Brier=%.4f ECE=%.4f | isotonic Brier=%.4f ECE=%.4f -> %s",
+                 m_raw["brier_score"], m_raw["ece"], m_sig["brier_score"], m_sig["ece"],
+                 m_iso["brier_score"], m_iso["ece"], selected_cal_method.upper())
 
         cal_csv = CALIBRATION_DIR / f"{key}_calibration_data.csv"
         pd.DataFrame([{"target": target, "mode": cfg["mode"], "model": chosen["model_name"], "calibration_method": meth,
                        **b} for meth, m in (("raw", m_raw), ("sigmoid_oof", m_sig), ("isotonic_oof", m_iso))
                       for b in m["bin_details"]]).to_csv(cal_csv, index=False)
 
-        sweep, best, thr_rule = select_threshold(y_val, p_sig)
+        sweep, best, thr_rule = select_threshold(y_val, p_selected)
         thr = float(best["threshold"])
         sweep_csv = THRESHOLDS_DIR / f"{key}_threshold_sweep.csv"
         sweep.to_csv(sweep_csv, index=False)
 
-        final = make_calibrated(base, SHIPPED_METHOD).fit(X_val, y_val)
-        check_artifact(final, feats)
+        final = make_calibrated(base, SHIPPED_METHOD).fit(X_val, y_val) if selected_cal_method == "sigmoid" else base
+        check_artifact(final, feats, selected_cal_method)
         shipped_val = binary_metrics(y_val, final.predict_proba(X_val)[:, 1], thr)
         repro = {
             "oof_sensitivity": float(best["sensitivity"]), "oof_specificity": float(best["specificity"]),
@@ -286,17 +310,19 @@ def run_stage_1f() -> None:
         }
         repro["passed"] = bool(abs(repro["oof_sensitivity"] - repro["shipped_model_sensitivity"]) <= REPRODUCTION_TOLERANCE
                                and abs(repro["oof_specificity"] - repro["shipped_model_specificity"]) <= REPRODUCTION_TOLERANCE)
-        log.info("  threshold %.2f | OOF val sens=%.4f spec=%.4f | shipped model on val sens=%.4f spec=%.4f | %s",
-                 thr, best["sensitivity"], best["specificity"], shipped_val["sensitivity"], shipped_val["specificity"],
+        log.info("  threshold %.2f (%s) | val sens=%.4f spec=%.4f | shipped model on val sens=%.4f spec=%.4f | %s",
+                 thr, selected_cal_method, best["sensitivity"], best["specificity"],
+                 shipped_val["sensitivity"], shipped_val["specificity"],
                  "REPRODUCED" if repro["passed"] else "NOT REPRODUCED")
 
         joblib_path = MODELS_DIR / f"{key}_calibrated.joblib"
         joblib.dump(final, joblib_path)
         sha = sha256_file(joblib_path)
         reloaded = joblib.load(joblib_path)
-        check_artifact(reloaded, feats)
+        check_artifact(reloaded, feats, selected_cal_method)
         fitted[key] = joblib_path
 
+        val_prob_source = "raw validation probabilities" if selected_cal_method == "raw" else "sigmoid OOF validation probabilities"
         results.append({
             "target": target,
             "mode": cfg["mode"],
@@ -321,12 +347,12 @@ def run_stage_1f() -> None:
             "n_features": len(feats),
             "features": feats,
             "validation_calibration_comparison": {"raw": m_raw, "sigmoid_oof": m_sig, "isotonic_oof": m_iso},
-            "selected_calibration_method": SHIPPED_METHOD,
+            "selected_calibration_method": selected_cal_method,
             "isotonic_preferred_on_validation": bool(iso_preferred),
             "calibration_rationale": cal_rationale,
             "selected_threshold": thr,
             "threshold_selection_rationale": (
-                f"Threshold chosen on sigmoid OOF validation probabilities: {thr_rule}. At t={thr:.2f}: "
+                f"Threshold chosen on {val_prob_source}: {thr_rule}. At t={thr:.2f}: "
                 f"sensitivity={best['sensitivity']:.4f}, specificity={best['specificity']:.4f}, "
                 f"Youden J={best['youden_j']:.4f}, F1={best['f1']:.4f}, F2={best['f2']:.4f}."),
             "validation_metrics_at_opt_threshold": {k: (v.item() if hasattr(v, "item") else v) for k, v in best.to_dict().items()},
@@ -364,10 +390,12 @@ def run_stage_1f() -> None:
                  opt["sensitivity"], opt["specificity"])
         comparison_rows.append({
             "target": rec["target"], "mode": rec["mode"], "model": rec["model_name"],
-            "source_stage": rec["source_stage"], "calibration": SHIPPED_METHOD,
+            "source_stage": rec["source_stage"], "calibration": rec["selected_calibration_method"],
             "isotonic_preferred_on_validation": rec["isotonic_preferred_on_validation"],
             "opt_threshold": rec["selected_threshold"],
-            "val_brier_oof": rec["validation_calibration_comparison"]["sigmoid_oof"]["brier_score"],
+            "val_brier_selected": rec["validation_calibration_comparison"][
+                "raw" if rec["selected_calibration_method"] == "raw" else "sigmoid_oof"
+            ]["brier_score"],
             "test_roc_auc": m["roc_auc"], "test_pr_auc": m["pr_auc"], "test_brier": m["brier_score"],
             "test_ece": m["ece"], "default_sens_050": d50["sensitivity"], "default_spec_050": d50["specificity"],
             "opt_sens": opt["sensitivity"], "opt_spec": opt["specificity"], "opt_prec": opt["precision"],
@@ -377,7 +405,7 @@ def run_stage_1f() -> None:
     wall = time.time() - t0
     (STAGE_1F_DIR / "stage_1f_results.json").write_text(json.dumps({
         "stage": "1F",
-        "description": "CV-based family selection, sigmoid calibration (validation), validation-OOF threshold "
+        "description": "CV-based family selection, raw-vs-sigmoid validation calibration, validation threshold "
                        "selection, single final test evaluation",
         "sklearn_version": sklearn.__version__,
         "random_state": RANDOM_STATE,
@@ -409,9 +437,8 @@ def write_report(path: Path, results: list[dict], wall: float) -> None:
           f"(specificity {100 * d50['specificity']:.1f}% vs {100 * opt['specificity']:.1f}%, NPV at t {100 * opt['npv']:.1f}%).")
     iso = [r["config_key"] for r in results if r["isotonic_preferred_on_validation"]]
     a("")
-    a("Shipped calibration: **sigmoid** for all six configurations. "
-      + (f"Isotonic would have been preferred by the validation comparison rule for: {', '.join(iso)} "
-         "(sigmoid shipped anyway by policy)." if iso else
+    a("Shipped calibration: " + ", ".join(f"**{r['config_key']}**={r['selected_calibration_method']}" for r in results) + ". "
+      + (f"Isotonic would have been preferred by the validation comparison rule for: {', '.join(iso)}." if iso else
          "Isotonic was not preferred by the validation comparison rule for any configuration."))
     a("")
     a("## 2. Protocol")
@@ -420,15 +447,15 @@ def write_report(path: Path, results: list[dict], wall: float) -> None:
       "(Logistic Regression, HistGradientBoosting, XGBoost) and Stage 1E-3 (Random Forest) candidates. CV was run "
       "on the tuning pool = train + validation splits. Test metrics were not used.")
     a("2. **Base model:** the selected hyperparameters are refitted on the TRAIN split only.")
-    a("3. **Calibration:** `CalibratedClassifierCV(FrozenEstimator(base), method)` fitted on the VALIDATION split. "
-      "Sigmoid vs isotonic were compared with 5-fold out-of-fold predictions on validation using exactly this "
-      "construction (for tree models Platt scaling is applied to the predicted probability; for the Logistic "
-      "Regression pipeline to its decision function).")
-    a(f"4. **Threshold:** swept 0.05–0.95 (step 0.01) on sigmoid OOF validation probabilities; constraint "
+    a("3. **Calibration:** `CalibratedClassifierCV(FrozenEstimator(base), method)` fitted on the VALIDATION split "
+      "was compared with 5-fold out-of-fold predictions on validation against the raw TRAIN-fitted base estimator. "
+      "Sigmoid is shipped unless 5-fold OOF sigmoid worsens BOTH validation Brier score and ECE relative to raw, "
+      "in which case the raw base estimator is retained.")
+    a(f"4. **Threshold:** swept 0.05–0.95 (step 0.01) on the selected validation probabilities (raw or sigmoid OOF); constraint "
       f"sensitivity ≥ {MIN_SENS} and specificity ≥ {MIN_SPEC}; maximise Youden's J (ties: F2, F1).")
-    a("5. **Deployment calibrator:** refitted on the full validation split. The in-sample validation "
-      "sensitivity/specificity of the shipped model at the locked threshold are checked against the OOF values "
-      f"(tolerance ±{REPRODUCTION_TOLERANCE}).")
+    a("5. **Deployment model:** when sigmoid is selected, the calibrator is refitted on the full validation split and "
+      "its in-sample validation sensitivity/specificity are checked against the OOF values "
+      f"(tolerance ±{REPRODUCTION_TOLERANCE}); when raw is selected, the TRAIN-fitted base estimator ships directly.")
     a("6. **Test:** loaded only after all six artifacts and thresholds were saved; each final calibrated model "
       "evaluated once.")
     a("")
@@ -450,9 +477,11 @@ def write_report(path: Path, results: list[dict], wall: float) -> None:
     a("| Config | Method | Brier | ECE | MCE | ROC-AUC | PR-AUC |")
     a("|---|---|---|---|---|---|---|")
     for r in results:
-        for k, lab in (("raw", "Raw (uncalibrated)"), ("sigmoid_oof", "Sigmoid OOF (shipped)"), ("isotonic_oof", "Isotonic OOF")):
+        sel = r["selected_calibration_method"]
+        for k, lab in (("raw", "Raw (uncalibrated)"), ("sigmoid_oof", "Sigmoid OOF"), ("isotonic_oof", "Isotonic OOF")):
             m = r["validation_calibration_comparison"][k]
-            a(f"| {r['config_key']} | {lab} | {m['brier_score']:.4f} | {m['ece']:.4f} | {m['mce']:.4f} | {m['roc_auc']:.4f} | {m['pr_auc']:.4f} |")
+            tag = " *(shipped)*" if (k == "raw" and sel == "raw") or (k == "sigmoid_oof" and sel == "sigmoid") else ""
+            a(f"| {r['config_key']} | {lab}{tag} | {m['brier_score']:.4f} | {m['ece']:.4f} | {m['mce']:.4f} | {m['roc_auc']:.4f} | {m['pr_auc']:.4f} |")
     a("")
     a("## 5. Threshold selection and reproduction check (validation)")
     a("")

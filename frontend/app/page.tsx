@@ -18,6 +18,13 @@ import {
 } from "lucide-react";
 import ApiWarmup from "@/components/ApiWarmup";
 import HaleMark from "@/components/HaleMark";
+import {
+  HeroEntrance,
+  LandingMotionRoot,
+  Reveal,
+  StaggerRevealGrid,
+  StaggerRevealItem,
+} from "@/components/MotionReveal";
 import "./landing.css";
 
 export const metadata: Metadata = {
@@ -109,8 +116,8 @@ const FEATURES = [
 
 /** Illustrative preview values (not a real person). Thresholds are the Mode A screening thresholds. */
 const PREVIEW = [
-  { name: "Cardiovascular", pct: "6.4%", thr: "9.0%", fill: 0.43, pin: 0.6, positive: false },
-  { name: "Diabetes", pct: "24.1%", thr: "18.0%", fill: 0.67, pin: 0.5, positive: true },
+  { name: "Cardiovascular", pct: "6.4%", thr: "11.0%", fill: 0.38, pin: 0.65, positive: false },
+  { name: "Diabetes", pct: "24.1%", thr: "16.0%", fill: 0.72, pin: 0.48, positive: true },
   { name: "Hypertension", pct: "38.2%", thr: "44.0%", fill: 0.54, pin: 0.62, positive: false },
 ];
 const PREVIEW_FACTORS = [
@@ -187,7 +194,8 @@ function ProductPreview() {
 
 export default function LandingPage() {
   return (
-    <div className="lp">
+    <LandingMotionRoot>
+      <div className="lp">
       <ApiWarmup />
       <a href="#main" className="lp-skip">
         Skip to content
@@ -214,7 +222,7 @@ export default function LandingPage() {
         {/* ------------------------------------------------------------ hero */}
         <section className="lp-hero">
           <div className="lp-container lp-hero-grid">
-            <div className="lp-hero-copy">
+            <HeroEntrance className="lp-hero-copy">
               <span className="lp-eyebrow">
                 <span className="lp-dot" aria-hidden /> Preventive screening · research prototype
               </span>
@@ -246,14 +254,16 @@ export default function LandingPage() {
                   <Check size={15} aria-hidden /> Smartwatch import
                 </li>
               </ul>
-            </div>
-            <ProductPreview />
+            </HeroEntrance>
+            <HeroEntrance delay={0.08}>
+              <ProductPreview />
+            </HeroEntrance>
           </div>
         </section>
 
         {/* ------------------------------------------------------------ facts */}
         <section className="lp-facts" aria-label="Key facts">
-          <div className="lp-container lp-facts-grid">
+          <Reveal className="lp-container lp-facts-grid">
             <div>
               <strong>3</strong>
               <span>conditions estimated independently</span>
@@ -270,19 +280,19 @@ export default function LandingPage() {
               <strong>0.77–0.84</strong>
               <span>ROC-AUC on a held-out test set</span>
             </div>
-          </div>
+          </Reveal>
         </section>
 
         {/* ------------------------------------------------------------ how */}
         <section id="how" className="lp-section">
           <div className="lp-container">
-            <div className="lp-section-head">
+            <Reveal className="lp-section-head">
               <span className="lp-kicker">How it works</span>
               <h2>From a few measurements to a clear picture</h2>
-            </div>
-            <ol className="lp-steps">
+            </Reveal>
+            <StaggerRevealGrid as="ol" className="lp-steps">
               {STEPS.map((s, i) => (
-                <li key={s.title} className="lp-card lp-step">
+                <StaggerRevealItem as="li" key={s.title} className="lp-card lp-step">
                   <span className="lp-step-num" aria-hidden>
                     {i + 1}
                   </span>
@@ -291,26 +301,26 @@ export default function LandingPage() {
                   </span>
                   <h3>{s.title}</h3>
                   <p>{s.text}</p>
-                </li>
+                </StaggerRevealItem>
               ))}
-            </ol>
+            </StaggerRevealGrid>
           </div>
         </section>
 
         {/* ------------------------------------------------------------ conditions */}
         <section id="conditions" className="lp-section lp-section-alt">
           <div className="lp-container">
-            <div className="lp-section-head">
+            <Reveal className="lp-section-head">
               <span className="lp-kicker">Conditions</span>
               <h2>Three estimates, never blended into one score</h2>
               <p>
                 Each condition has its own model, its own screening threshold and its own explanation, so one
                 result never hides another.
               </p>
-            </div>
-            <div className="lp-conditions">
+            </Reveal>
+            <StaggerRevealGrid className="lp-conditions">
               {CONDITIONS.map((c) => (
-                <article key={c.key} className="lp-card lp-condition">
+                <StaggerRevealItem as="article" key={c.key} className="lp-card lp-condition">
                   <span className={`lp-icon lp-icon-${c.key}`} aria-hidden>
                     <c.icon size={20} />
                   </span>
@@ -327,22 +337,22 @@ export default function LandingPage() {
                     </div>
                   </dl>
                   <span className="lp-auc-note">Test-set ROC-AUC</span>
-                </article>
+                </StaggerRevealItem>
               ))}
-            </div>
+            </StaggerRevealGrid>
           </div>
         </section>
 
         {/* ------------------------------------------------------------ features */}
         <section className="lp-section">
           <div className="lp-container">
-            <div className="lp-section-head">
+            <Reveal className="lp-section-head">
               <span className="lp-kicker">Why Hale</span>
               <h2>Built to be understood and trusted</h2>
-            </div>
-            <div className="lp-features">
+            </Reveal>
+            <StaggerRevealGrid className="lp-features">
               {FEATURES.map((f) => (
-                <div key={f.title} className="lp-feature">
+                <StaggerRevealItem key={f.title} className="lp-feature">
                   <span className="lp-icon" aria-hidden>
                     <f.icon size={18} />
                   </span>
@@ -350,16 +360,16 @@ export default function LandingPage() {
                     <h3>{f.title}</h3>
                     <p>{f.text}</p>
                   </div>
-                </div>
+                </StaggerRevealItem>
               ))}
-            </div>
+            </StaggerRevealGrid>
           </div>
         </section>
 
         {/* ------------------------------------------------------------ smartwatch */}
         <section id="smartwatch" className="lp-section lp-section-alt">
           <div className="lp-container lp-split">
-            <div>
+            <Reveal>
               <span className="lp-kicker">Smartwatch</span>
               <h2>A week on your wrist, turned into inputs</h2>
               <p>
@@ -386,9 +396,9 @@ export default function LandingPage() {
                 <span className="lp-tag on">Today: CSV export</span>
                 <span className="lp-tag">Next: live sensor feed</span>
               </div>
-            </div>
-            <div className="lp-card lp-watch" aria-hidden>
-              <div className="lp-watch-head">
+            </Reveal>
+            <Reveal delay={0.08} className="lp-card lp-watch">
+              <div className="lp-watch-head" aria-hidden>
                 <span className="lp-icon lp-icon-sky">
                   <Watch size={18} />
                 </span>
@@ -397,7 +407,7 @@ export default function LandingPage() {
                   <small>7 of 7 valid days · 2,731 readings</small>
                 </div>
               </div>
-              <div className="lp-week">
+              <div className="lp-week" aria-hidden>
                 {WEEK.map((d) => (
                   <div key={d.d} className="lp-week-col">
                     <span className="lp-week-plot">
@@ -408,7 +418,7 @@ export default function LandingPage() {
                   </div>
                 ))}
               </div>
-              <div className="lp-watch-values">
+              <div className="lp-watch-values" aria-hidden>
                 <div>
                   <span>Resting pulse</span>
                   <strong>62 bpm</strong>
@@ -425,14 +435,14 @@ export default function LandingPage() {
                   <em className="approx">Approximate</em>
                 </div>
               </div>
-            </div>
+            </Reveal>
           </div>
         </section>
 
         {/* ------------------------------------------------------------ evidence */}
         <section id="evidence" className="lp-section">
           <div className="lp-container lp-split lp-split-even">
-            <div>
+            <Reveal>
               <span className="lp-kicker">Evidence</span>
               <h2>Trained and tested on national survey data</h2>
               <p>
@@ -444,8 +454,8 @@ export default function LandingPage() {
                 The workspace&apos;s <strong>Model performance</strong> view lists ROC-AUC, PR-AUC, calibration,
                 sensitivity and specificity for every model, and how Basic and Extended + Labs mode compare.
               </p>
-            </div>
-            <div className="lp-card lp-table-card">
+            </Reveal>
+            <Reveal delay={0.08} className="lp-card lp-table-card">
               <table className="lp-table">
                 <caption>Held-out test-set ROC-AUC</caption>
                 <thead>
@@ -468,13 +478,13 @@ export default function LandingPage() {
               <p className="lp-fine">
                 ROC-AUC measures how well a model ranks people by risk: 0.5 is chance and 1.0 is perfect.
               </p>
-            </div>
+            </Reveal>
           </div>
         </section>
 
         {/* ------------------------------------------------------------ responsible use */}
         <section className="lp-section lp-section-tight">
-          <div className="lp-container">
+          <Reveal className="lp-container">
             <div className="lp-notice">
               <ShieldAlert size={20} aria-hidden />
               <div>
@@ -487,7 +497,7 @@ export default function LandingPage() {
                 </p>
               </div>
             </div>
-          </div>
+          </Reveal>
         </section>
 
         {/* ------------------------------------------------------------ final CTA */}
@@ -515,5 +525,6 @@ export default function LandingPage() {
         </div>
       </footer>
     </div>
+    </LandingMotionRoot>
   );
 }

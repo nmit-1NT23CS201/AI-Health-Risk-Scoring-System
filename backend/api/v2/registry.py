@@ -138,8 +138,8 @@ def _check_record(rec: dict, reasons: list[str]) -> bool:
     thr = rec.get("selected_threshold")
     if not isinstance(thr, (int, float)) or not (0 < thr < 1) or math.isnan(thr):
         fail(f"invalid selected_threshold: {thr!r}")
-    if rec.get("selected_calibration_method") != "sigmoid":
-        fail(f"selected_calibration_method={rec.get('selected_calibration_method')!r}, expected 'sigmoid'")
+    if rec.get("selected_calibration_method") not in ("sigmoid", "raw"):
+        fail(f"selected_calibration_method={rec.get('selected_calibration_method')!r}, expected 'sigmoid' or 'raw'")
     if not isinstance(rec.get("artifact_paths", {}).get("joblib"), str):
         fail("missing artifact_paths.joblib")
     sha = rec.get("artifact_sha256")
@@ -220,14 +220,23 @@ def _check_model(model, rec: dict, features: list[str]) -> list[str]:
     from sklearn.calibration import CalibratedClassifierCV
 
     p: list[str] = []
-    if not isinstance(model, CalibratedClassifierCV):
-        return [f"artifact is {type(model).__name__}, expected CalibratedClassifierCV"]
-    if len(model.calibrated_classifiers_) != 1:
-        p.append(f"expected 1 calibrated classifier, got {len(model.calibrated_classifiers_)}")
+    cal_method = rec.get("selected_calibration_method")
+    if cal_method == "sigmoid":
+        if not isinstance(model, CalibratedClassifierCV):
+            return [f"artifact is {type(model).__name__}, expected CalibratedClassifierCV"]
+        if len(model.calibrated_classifiers_) != 1:
+            p.append(f"expected 1 calibrated classifier, got {len(model.calibrated_classifiers_)}")
+        elif getattr(model.calibrated_classifiers_[0], "method", "sigmoid") != "sigmoid":
+            p.append("calibrator is not sigmoid")
+    elif cal_method == "raw":
+        if isinstance(model, CalibratedClassifierCV):
+            return ["artifact is CalibratedClassifierCV, expected raw base estimator"]
+        if not hasattr(model, "predict_proba"):
+            return [f"artifact {type(model).__name__} has no predict_proba"]
+    else:
+        return [f"unsupported calibration method: {cal_method!r}"]
     if [int(c) for c in model.classes_] != [0, 1]:
         p.append(f"classes_ = {list(model.classes_)}, expected [0, 1]")
-    if getattr(model.calibrated_classifiers_[0], "method", "sigmoid") != "sigmoid":
-        p.append("calibrator is not sigmoid")
     if getattr(model, "n_features_in_", len(features)) != len(features):
         p.append(f"n_features_in_={model.n_features_in_} != {len(features)}")
     names = getattr(model, "feature_names_in_", None)

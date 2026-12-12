@@ -1,13 +1,14 @@
 "use client";
 
 import { useMemo, useRef, useState } from "react";
-import { motion } from "framer-motion";
-import { AlertCircle, FlaskConical, Info, RotateCcw, ShieldAlert, Sparkles, Watch } from "lucide-react";
+import { AnimatePresence, motion } from "framer-motion";
+import { AlertCircle, CheckCircle2, FileText, FlaskConical, Info, Loader2, RotateCcw, ShieldAlert, Sparkles, Upload, Watch } from "lucide-react";
 import type { FeatureMeta, Mode } from "@/lib/types";
+import { ApiError, parseLabReport } from "@/lib/api";
 import { buildInputs, formatNumber, type FormValues } from "@/lib/form";
 import { hasOptionLabels, optionLabel, optionLabels } from "@/lib/labels";
 import ModeToggle from "./ModeToggle";
-import { TAP } from "@/lib/motion";
+import { EASE_OUT_EXPO, FLOW, SPRING_SNAPPY, TAP } from "@/lib/motion";
 
 export interface SampleProfile {
   id: string;
@@ -56,12 +57,14 @@ function Field({
   meta,
   value,
   error,
+  note,
   fromWatch = false,
   onChange,
 }: {
   meta: FeatureMeta;
   value: string;
   error?: string;
+  note?: string;
   /** The current value was filled from a smartwatch import. */
   fromWatch?: boolean;
   onChange: (v: string) => void;
@@ -248,6 +251,7 @@ function Field({
           </span>
         )}
       </div>
+      {note && !error && <span className="field-autofill">{note}</span>}
       {errorText ??
         (range && (
           <span id={hintId} className="field-hint">
@@ -312,6 +316,11 @@ export default function AssessmentForm({
   const [section, setSection] = useState<SectionId>("patient");
   const sectionRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const bodyRef = useRef<HTMLDivElement>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const [uploading, setUploading] = useState(false);
+  const [dragOver, setDragOver] = useState(false);
+  const [labStatus, setLabStatus] = useState<{ kind: "success" | "warn" | "error"; text: string; extra?: string } | null>(null);
+  const [autoFilled, setAutoFilled] = useState<Set<string>>(() => new Set());
 
   const sections = useMemo(() => {
     const known = new Set(GROUPS.flatMap((g) => g.names));
@@ -332,6 +341,9 @@ export default function AssessmentForm({
   if (errorsMode !== mode) {
     setErrorsMode(mode);
     setErrors({});
+    setAutoFilled(new Set());
+    setLabStatus(null);
+    setDragOver(false);
     if (mode === "A" && section === "labs") setSection("patient");
   }
 
@@ -342,6 +354,49 @@ export default function AssessmentForm({
   // Mode B estimates drift lower when labs are left out, so nudge toward Mode A (non-blocking).
   const showLabsNudge = mode === "B" && !!labsSection && labsFilled < 4;
   const requiredMissing = sections.flatMap((s) => s.fields).filter((f) => f.required && !filled(f)).length;
+
+  async function handleLabFile(file: File | undefined) {
+    if (!file || uploading) return;
+    setLabStatus(null);
+    const isPdf = file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf");
+    if (!isPdf) {
+      setLabStatus({ kind: "error", text: "Please choose a PDF file." });
+      if (labsSection) goTo("labs");
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      setLabStatus({ kind: "error", text: "That PDF is larger than the 5 MB limit." });
+      if (labsSection) goTo("labs");
+      return;
+    }
+    setUploading(true);
+    try {
+      const res = await parseLabReport(file);
+      const labNames = new Set((labsSection?.fields ?? []).map((f) => f.name));
+      const filledEntries = Object.entries(res.extracted).filter(([name]) => labNames.has(name));
+      for (const [name, value] of filledEntries) onValueChange(name, String(value));
+      setAutoFilled(new Set(filledEntries.map(([name]) => name)));
+      if (labsSection) goTo("labs");
+      if (filledEntries.length > 0) {
+        setLabStatus({
+          kind: "success",
+          text: `Filled ${filledEntries.length} lab value${filledEntries.length === 1 ? "" : "s"} from report. Please review before estimating risk.`,
+          extra: res.unmatched_note ?? undefined,
+        });
+      } else {
+        setLabStatus({ kind: "warn", text: res.unmatched_note ?? "No lab values were recognised in this report." });
+      }
+    } catch (e) {
+      if (labsSection) goTo("labs");
+      setLabStatus({
+        kind: "error",
+        text: e instanceof ApiError || e instanceof Error ? e.message : "Could not read the report.",
+      });
+    } finally {
+      setUploading(false);
+      if (fileRef.current) fileRef.current.value = "";
+    }
+  }
 
   function goTo(id: SectionId, focusTab = false) {
     setSection(id);
@@ -382,6 +437,13 @@ export default function AssessmentForm({
 
   const setValue = (name: string, v: string) => {
     if (errors[name]) setErrors((prev) => ({ ...prev, [name]: "" }));
+    if (autoFilled.has(name)) {
+      setAutoFilled((prev) => {
+        const next = new Set(prev);
+        next.delete(name);
+        return next;
+      });
+    }
     onValueChange(name, v);
   };
 
@@ -389,6 +451,13 @@ export default function AssessmentForm({
 
   return (
     <form className="intake" onSubmit={submit} noValidate aria-labelledby="intake-title">
+      <input
+        ref={fileRef}
+        type="file"
+        accept="application/pdf,.pdf"
+        hidden
+        onChange={(e) => void handleLabFile(e.target.files?.[0])}
+      />
       <div className="intake-head">
         <div className="intake-title-row">
           <h2 id="intake-title">Patient intake</h2>
@@ -396,6 +465,18 @@ export default function AssessmentForm({
             <button type="button" className="btn-secondary sm" onClick={onImportWearable}>
               <Watch size={14} aria-hidden /> Smartwatch
             </button>
+            {mode === "B" && labsSection && (
+              <button
+                type="button"
+                className="btn-secondary sm lab-btn"
+                disabled={uploading}
+                onClick={() => fileRef.current?.click()}
+                title="Pre-fill laboratory fields from a digital PDF report (parsed in memory only)"
+              >
+                {uploading ? <Loader2 size={13} className="spin" aria-hidden /> : <Upload size={13} aria-hidden />}
+                {uploading ? "Reading…" : "Lab PDF"}
+              </button>
+            )}
             <label className="sample-select">
               <span className="sr-only">Fill with a sample profile</span>
               <Sparkles size={13} aria-hidden />
@@ -403,7 +484,11 @@ export default function AssessmentForm({
                 value=""
                 onChange={(e) => {
                   const p = profiles.find((x) => x.id === e.target.value);
-                  if (p) onFill(p);
+                  if (p) {
+                    setAutoFilled(new Set());
+                    setLabStatus(null);
+                    onFill(p);
+                  }
                 }}
               >
                 <option value="">Sample…</option>
@@ -470,13 +555,29 @@ export default function AssessmentForm({
                   <span className="st-count" aria-label={`${done} of ${s.fields.length} filled${bad ? ", has errors" : ""}`}>
                     {done}/{s.fields.length}
                   </span>
+                  {selected && (
+                    <motion.span
+                      layoutId="intake-section-line"
+                      className="section-tab-line"
+                      transition={SPRING_SNAPPY}
+                      aria-hidden
+                    />
+                  )}
                 </button>
               );
             })}
           </div>
 
           <div className="intake-body" ref={bodyRef}>
-            <div role="tabpanel" id="sec-panel" aria-labelledby={`sec-tab-${active.id}`}>
+            <motion.div
+              key={`${mode}-${active.id}`}
+              role="tabpanel"
+              id="sec-panel"
+              aria-labelledby={`sec-tab-${active.id}`}
+              initial={{ opacity: 0, x: 6 }}
+              animate={{ opacity: 1, x: 0 }}
+              transition={{ duration: 0.16, ease: EASE_OUT_EXPO }}
+            >
               {active.id === "patient" && (
                 <div className="field patient-name">
                   <label className="field-label" htmlFor="patient-name">
@@ -495,6 +596,70 @@ export default function AssessmentForm({
                     onChange={(e) => onPatientNameChange(e.target.value)}
                   />
                 </div>
+              )}
+
+              {active.id === "labs" && (
+                <>
+                  <div
+                    className={`lab-upload${dragOver ? " drag" : ""}`}
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      setDragOver(true);
+                    }}
+                    onDragLeave={() => setDragOver(false)}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      setDragOver(false);
+                      void handleLabFile(e.dataTransfer.files?.[0]);
+                    }}
+                  >
+                    <div className="lab-upload-main">
+                      <span className="lab-upload-icon" aria-hidden>
+                        {uploading ? <Loader2 size={16} className="spin" /> : <FileText size={16} />}
+                      </span>
+                      <div className="lab-upload-copy">
+                        <strong>{uploading ? "Extracting lab biomarkers…" : "Import digital lab report (PDF)"}</strong>
+                        <span className="lab-upload-hint">
+                          Drop a PDF here or choose a file. Parsed in memory only — never stored.
+                        </span>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      className="btn-secondary sm lab-btn"
+                      disabled={uploading}
+                      onClick={() => fileRef.current?.click()}
+                    >
+                      {uploading ? <Loader2 size={13} className="spin" aria-hidden /> : <Upload size={13} aria-hidden />}
+                      {uploading ? "Reading…" : "Choose PDF"}
+                    </button>
+                  </div>
+
+                  <AnimatePresence initial={false}>
+                    {labStatus && (
+                      <motion.div
+                        key="lab-status"
+                        initial={{ height: 0, opacity: 0 }}
+                        animate={{ height: "auto", opacity: 1 }}
+                        exit={{ height: 0, opacity: 0 }}
+                        transition={FLOW}
+                        style={{ overflow: "hidden" }}
+                      >
+                        <div
+                          className={`banner compact ${labStatus.kind === "success" ? "banner-success" : labStatus.kind === "warn" ? "banner-warn" : "banner-error"}`}
+                          role="status"
+                          style={{ marginBottom: 10 }}
+                        >
+                          {labStatus.kind === "success" ? <CheckCircle2 size={15} /> : <AlertCircle size={15} />}
+                          <div>
+                            {labStatus.text}
+                            {labStatus.extra && <div style={{ marginTop: 4, fontSize: "0.8rem" }}>{labStatus.extra}</div>}
+                          </div>
+                        </div>
+                      </motion.div>
+                    )}
+                  </AnimatePresence>
+                </>
               )}
 
               {active.id === "labs" && showLabsNudge && (
@@ -516,12 +681,13 @@ export default function AssessmentForm({
                     meta={f}
                     value={values[f.name] ?? ""}
                     error={errors[f.name]}
+                    note={autoFilled.has(f.name) ? "Auto-filled — please verify" : undefined}
                     fromWatch={watchFields.has(f.name)}
                     onChange={(v) => setValue(f.name, v)}
                   />
                 ))}
               </div>
-            </div>
+            </motion.div>
           </div>
 
           <div className="intake-foot">
@@ -556,10 +722,24 @@ export default function AssessmentForm({
               </span>
             </div>
             <div className="foot-actions">
-              <button type="button" className="btn-ghost" onClick={onReset} aria-label="Clear form and results">
+              <button
+                type="button"
+                className="btn-ghost"
+                onClick={() => {
+                  setAutoFilled(new Set());
+                  setLabStatus(null);
+                  onReset();
+                }}
+                aria-label="Clear form and results"
+              >
                 <RotateCcw size={14} /> Clear
               </button>
-              <button type="submit" className="btn-primary" disabled={submitting}>
+              <motion.button
+                type="submit"
+                className="btn-primary"
+                disabled={submitting}
+                whileTap={submitting ? undefined : TAP}
+              >
                 {submitting ? (
                   <>
                     <span className="spinner" /> Calculating…
@@ -570,7 +750,7 @@ export default function AssessmentForm({
                     {requiredMissing > 0 && <span className="btn-note">{requiredMissing} required left</span>}
                   </>
                 )}
-              </button>
+              </motion.button>
             </div>
           </div>
         </>

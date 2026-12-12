@@ -65,8 +65,8 @@ DISEASE_INFO = {
 }
 
 PROBABILITY_NOTE = (
-    "Sigmoid-calibrated probability learned on NHANES 2021-2023 adults; it reflects that cohort's "
-    "prevalence and is not a diagnosis."
+    "Estimated probability learned on NHANES 2021-2023 adults (sigmoid-calibrated or native log-loss); "
+    "it reflects that cohort's prevalence and is not a diagnosis."
 )
 
 METRICS_CAVEATS = (

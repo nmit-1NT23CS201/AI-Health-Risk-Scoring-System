@@ -7,6 +7,8 @@
  */
 
 import { useMemo, useState, type PointerEvent } from "react";
+import { motion } from "framer-motion";
+import { EASE_OUT_EXPO } from "@/lib/motion";
 import type { ModelVisualConfig } from "@/lib/types";
 
 const pct = (x: number, d = 0) => `${(x * 100).toFixed(d)}%`;
@@ -349,14 +351,20 @@ export function GlobalShapChart({ c, limit = 10 }: { c: ModelVisualConfig; limit
   return (
     <figure className="pv-figure">
       <ol className="pv-shap" aria-label="Features ranked by average impact on the model">
-        {rows.map((r) => (
+        {rows.map((r, i) => (
           <li key={r.feature} className="pv-shap-row">
             <span className="pv-shap-rank" aria-hidden>
               {r.rank}
             </span>
             <span className="pv-shap-name">{r.label}</span>
             <span className="pv-shap-track" aria-hidden>
-              <span className="pv-shap-bar" style={{ width: `${(r.mean_abs_shap / max) * 100}%` }} />
+              <motion.span
+                className="pv-shap-bar"
+                style={{ width: `${(r.mean_abs_shap / max) * 100}%`, transformOrigin: "left center" }}
+                initial={{ scaleX: 0 }}
+                animate={{ scaleX: 1 }}
+                transition={{ duration: 0.28, ease: EASE_OUT_EXPO, delay: 0.03 + i * 0.025 }}
+              />
             </span>
             <span className="pv-shap-val">{r.mean_abs_shap.toFixed(3)}</span>
           </li>

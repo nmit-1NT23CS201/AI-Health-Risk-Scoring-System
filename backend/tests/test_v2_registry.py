@@ -47,11 +47,17 @@ def test_artifact_hashes_are_pinned_and_verified(registry):
         assert b.sha256 == recs[b.config_key]["artifact_sha256"]
 
 
-def test_calibrated_artifacts_are_sigmoid_cv_wrappers(registry):
+def test_calibrated_artifacts_match_selected_method(registry):
     for b in registry.all():
-        assert type(b.model).__name__ == "CalibratedClassifierCV"
+        method = b.record["selected_calibration_method"]
+        assert method in ("sigmoid", "raw")
         assert [int(c) for c in b.model.classes_] == [0, 1]
-        assert b.model.calibrated_classifiers_[0].method == "sigmoid"
+        if method == "sigmoid":
+            assert type(b.model).__name__ == "CalibratedClassifierCV"
+            assert b.model.calibrated_classifiers_[0].method == "sigmoid"
+        else:
+            assert type(b.model).__name__ != "CalibratedClassifierCV"
+            assert hasattr(b.model, "predict_proba")
 
 
 def test_all_explainers_ready(registry):

@@ -18,7 +18,7 @@ from collections import deque
 
 DEFAULT_MAX_BODY_BYTES = 64 * 1024  # a full Mode B payload is ~1.5 KB
 DEFAULT_MAX_WEARABLE_BYTES = 5 * 1024 * 1024  # a 7-day smartwatch export is ~200 KB; 14 days at 1-min HR ~3 MB
-LARGE_BODY_PATHS = ("/v2/wearable/summary",)
+LARGE_BODY_PATHS = ("/v2/wearable/summary", "/v2/parse-lab-report")
 DEFAULT_PREDICT_RATE_PER_MINUTE = 30
 
 

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import { AnimatePresence, motion } from "framer-motion";
 import {
   Activity,
   AlertTriangle,
@@ -15,6 +16,7 @@ import {
   X,
 } from "lucide-react";
 import { ApiError, summarizeWearable } from "@/lib/api";
+import { EASE_OUT_EXPO, TAP } from "@/lib/motion";
 import type { DerivedInput, WearableDay, WearableSummary } from "@/lib/types";
 
 const MAX_FILE_BYTES = 5 * 1024 * 1024; // matches the backend limit for this endpoint
@@ -235,9 +237,15 @@ export default function WearableImport({
               <strong>Drop a CSV export here</strong>
               <span>or</span>
             </div>
-            <button type="button" className="btn-secondary" onClick={() => fileRef.current?.click()} disabled={busy}>
+            <motion.button
+              type="button"
+              className="btn-secondary"
+              onClick={() => fileRef.current?.click()}
+              disabled={busy}
+              whileTap={busy ? undefined : TAP}
+            >
               Choose file
-            </button>
+            </motion.button>
             <input
               ref={fileRef}
               type="file"
@@ -290,149 +298,176 @@ export default function WearableImport({
         </section>
 
         <section className="wx-result" aria-live="polite" aria-busy={busy}>
-          {busy && (
-            <div className="wx-placeholder">
-              <Loader2 size={22} className="spin" aria-hidden />
-              <span>Analysing the export…</span>
-            </div>
-          )}
-          {!busy && error && (
-            <div className="banner banner-error" role="alert">
-              <AlertTriangle size={16} />
-              <div>{error}</div>
-            </div>
-          )}
-          {!busy && !summary && !error && (
-            <div className="wx-placeholder">
-              <HeartPulse size={26} aria-hidden />
-              <strong>No data loaded yet</strong>
-              <span>Choose a file or analyse one of the simulated exports.</span>
-            </div>
-          )}
-
-          {!busy && summary && (
-            <>
-              <div className="wx-meta">
-                <div>
-                  <span>Source</span>
-                  <strong title={sourceName}>{sourceName}</strong>
-                </div>
-                <div>
-                  <span>Period</span>
-                  <strong>
-                    {summary.quality.period_start} → {summary.quality.period_end}
-                  </strong>
-                </div>
-                <div>
-                  <span>Valid days</span>
-                  <strong>
-                    {summary.quality.valid_days} / {summary.quality.period_days}
-                  </strong>
-                </div>
-                <div>
-                  <span>Records used</span>
-                  <strong>
-                    {summary.quality.records_used.toLocaleString()}
-                    {rejected > 0 && <em> · {rejected} rejected</em>}
-                  </strong>
-                </div>
-              </div>
-
-              {summary.days.length > 0 && <WeekChart days={summary.days} />}
-
-              {summary.warnings.length > 0 && (
-                <div className="banner banner-warn">
-                  <AlertTriangle size={16} />
+          <AnimatePresence mode="wait" initial={false}>
+            {busy ? (
+              <motion.div
+                key="wx-busy"
+                className="wx-placeholder"
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                transition={{ duration: 0.14 }}
+              >
+                <Loader2 size={22} className="spin" aria-hidden />
+                <span>Analysing the export…</span>
+              </motion.div>
+            ) : error ? (
+              <motion.div
+                key="wx-err"
+                className="banner banner-error"
+                role="alert"
+                initial={{ opacity: 0, y: 6 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0 }}
+                transition={{ duration: 0.16, ease: EASE_OUT_EXPO }}
+              >
+                <AlertTriangle size={16} />
+                <div>{error}</div>
+              </motion.div>
+            ) : !summary ? (
+              <motion.div
+                key="wx-empty"
+                className="wx-placeholder"
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                transition={{ duration: 0.14 }}
+              >
+                <HeartPulse size={26} aria-hidden />
+                <strong>No data loaded yet</strong>
+                <span>Choose a file or analyse one of the simulated exports.</span>
+              </motion.div>
+            ) : (
+              <motion.div
+                key={sourceName || "wx-summary"}
+                className="wx-summary-stack"
+                initial={{ opacity: 0, y: 6 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0 }}
+                transition={{ duration: 0.18, ease: EASE_OUT_EXPO }}
+              >
+                <div className="wx-meta">
                   <div>
-                    {summary.warnings.map((w, i) => (
-                      <div key={`${i}-${w}`}>{w}</div>
-                    ))}
+                    <span>Source</span>
+                    <strong title={sourceName}>{sourceName}</strong>
+                  </div>
+                  <div>
+                    <span>Period</span>
+                    <strong>
+                      {summary.quality.period_start} → {summary.quality.period_end}
+                    </strong>
+                  </div>
+                  <div>
+                    <span>Valid days</span>
+                    <strong>
+                      {summary.quality.valid_days} / {summary.quality.period_days}
+                    </strong>
+                  </div>
+                  <div>
+                    <span>Records used</span>
+                    <strong>
+                      {summary.quality.records_used.toLocaleString()}
+                      {rejected > 0 && <em> · {rejected} rejected</em>}
+                    </strong>
                   </div>
                 </div>
-              )}
 
-              <div className="wx-subhead">Suggested assessment values</div>
-              <table className="wx-table">
-                <thead>
-                  <tr>
-                    <th scope="col">
-                      <span className="sr-only">Apply</span>
-                    </th>
-                    <th scope="col">Field</th>
-                    <th scope="col">Value</th>
-                    <th scope="col">Reliability</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {summary.derived_inputs.map((d) => {
-                    const id = `wx-apply-${d.name}`;
-                    return (
-                      <tr key={d.name} className={selected[d.name] ? "on" : ""}>
-                        <td>
-                          <input
-                            id={id}
-                            type="checkbox"
-                            checked={!!selected[d.name]}
-                            onChange={(e) => setSelected((s) => ({ ...s, [d.name]: e.target.checked }))}
-                            aria-describedby={`${id}-how`}
-                          />
-                        </td>
-                        <td>
-                          <label htmlFor={id}>{FIELD_LABEL[d.name] ?? d.name}</label>
-                          <small id={`${id}-how`}>{d.method}</small>
-                        </td>
-                        <td className="num">{fmtValue(d)}</td>
-                        <td>
-                          <span className={`conf ${d.confidence}`} title={d.note}>
-                            {CONFIDENCE[d.confidence]}
-                          </span>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-              {bpSelected && (
-                <div className="banner banner-warn" role="status">
-                  <ShieldAlert size={16} />
+                {summary.days.length > 0 && <WeekChart days={summary.days} />}
+
+                {summary.warnings.length > 0 && (
+                  <div className="banner banner-warn">
+                    <AlertTriangle size={16} />
+                    <div>
+                      {summary.warnings.map((w, i) => (
+                        <div key={`${i}-${w}`}>{w}</div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <div className="wx-subhead">Suggested assessment values</div>
+                <table className="wx-table">
+                  <thead>
+                    <tr>
+                      <th scope="col">
+                        <span className="sr-only">Apply</span>
+                      </th>
+                      <th scope="col">Field</th>
+                      <th scope="col">Value</th>
+                      <th scope="col">Reliability</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {summary.derived_inputs.map((d) => {
+                      const id = `wx-apply-${d.name}`;
+                      return (
+                        <tr key={d.name} className={selected[d.name] ? "on" : ""}>
+                          <td>
+                            <input
+                              id={id}
+                              type="checkbox"
+                              checked={!!selected[d.name]}
+                              onChange={(e) => setSelected((s) => ({ ...s, [d.name]: e.target.checked }))}
+                              aria-describedby={`${id}-how`}
+                            />
+                          </td>
+                          <td>
+                            <label htmlFor={id}>{FIELD_LABEL[d.name] ?? d.name}</label>
+                            <small id={`${id}-how`}>{d.method}</small>
+                          </td>
+                          <td className="num">{fmtValue(d)}</td>
+                          <td>
+                            <span className={`conf ${d.confidence}`} title={d.note}>
+                              {CONFIDENCE[d.confidence]}
+                            </span>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+                {bpSelected && (
+                  <div className="banner banner-warn" role="status">
+                    <ShieldAlert size={16} />
+                    <div>
+                      Cuffless smartwatch blood pressure is not accurate enough for clinical decisions. Prefer a cuff
+                      reading where one is available.
+                    </div>
+                  </div>
+                )}
+
+                <div className="wx-subhead">Also recorded (not used by the models)</div>
+                <div className="wx-info">
                   <div>
-                    Cuffless smartwatch blood pressure is not accurate enough for clinical decisions. Prefer a cuff
-                    reading where one is available.
+                    <Activity size={15} aria-hidden />
+                    <span>Steps / day</span>
+                    <strong>{info.mean_daily_steps?.toLocaleString() ?? "—"}</strong>
+                  </div>
+                  <div>
+                    <Moon size={15} aria-hidden />
+                    <span>Sleep / night</span>
+                    <strong>
+                      {info.mean_sleep_minutes != null
+                        ? `${Math.floor(info.mean_sleep_minutes / 60)} h ${Math.round(info.mean_sleep_minutes % 60)} min`
+                        : "—"}
+                    </strong>
+                  </div>
+                  <div>
+                    <HeartPulse size={15} aria-hidden />
+                    <span>Night SpO₂ (min)</span>
+                    <strong>
+                      {info.mean_spo2 ?? "—"}% {info.min_spo2 != null && <em>({info.min_spo2}%)</em>}
+                    </strong>
+                  </div>
+                  <div>
+                    <HeartPulse size={15} aria-hidden />
+                    <span>HRV (RMSSD)</span>
+                    <strong>{info.mean_hrv_rmssd != null ? `${info.mean_hrv_rmssd} ms` : "—"}</strong>
                   </div>
                 </div>
-              )}
-
-              <div className="wx-subhead">Also recorded (not used by the models)</div>
-              <div className="wx-info">
-                <div>
-                  <Activity size={15} aria-hidden />
-                  <span>Steps / day</span>
-                  <strong>{info.mean_daily_steps?.toLocaleString() ?? "—"}</strong>
-                </div>
-                <div>
-                  <Moon size={15} aria-hidden />
-                  <span>Sleep / night</span>
-                  <strong>
-                    {info.mean_sleep_minutes != null
-                      ? `${Math.floor(info.mean_sleep_minutes / 60)} h ${Math.round(info.mean_sleep_minutes % 60)} min`
-                      : "—"}
-                  </strong>
-                </div>
-                <div>
-                  <HeartPulse size={15} aria-hidden />
-                  <span>Night SpO₂ (min)</span>
-                  <strong>
-                    {info.mean_spo2 ?? "—"}% {info.min_spo2 != null && <em>({info.min_spo2}%)</em>}
-                  </strong>
-                </div>
-                <div>
-                  <HeartPulse size={15} aria-hidden />
-                  <span>HRV (RMSSD)</span>
-                  <strong>{info.mean_hrv_rmssd != null ? `${info.mean_hrv_rmssd} ms` : "—"}</strong>
-                </div>
-              </div>
-            </>
-          )}
+              </motion.div>
+            )}
+          </AnimatePresence>
         </section>
       </div>
 
@@ -444,9 +479,15 @@ export default function WearableImport({
           <button type="button" className="btn-ghost" onClick={onClose}>
             Cancel
           </button>
-          <button type="button" className="btn-primary" disabled={!summary || chosen.length === 0} onClick={apply}>
+          <motion.button
+            type="button"
+            className="btn-primary"
+            disabled={!summary || chosen.length === 0}
+            onClick={apply}
+            whileTap={!summary || chosen.length === 0 ? undefined : TAP}
+          >
             <CheckCircle2 size={16} aria-hidden /> Apply {chosen.length} value{chosen.length === 1 ? "" : "s"}
-          </button>
+          </motion.button>
         </div>
       </div>
     </dialog>

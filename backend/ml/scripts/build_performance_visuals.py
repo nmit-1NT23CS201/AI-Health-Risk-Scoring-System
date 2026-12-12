@@ -59,6 +59,7 @@ def _downsample_roc(fpr: np.ndarray, tpr: np.ndarray, thr: np.ndarray) -> list[l
 
 
 def _histogram(y: np.ndarray, p: np.ndarray) -> dict:
+    p = np.asarray(p, dtype=np.float64)
     upper = min(1.0, math.ceil(float(np.quantile(p, 0.995)) * 10) / 10 or 0.1)
     edges = np.round(np.arange(0.0, upper + 1e-9, HIST_BIN_WIDTH), 4)
     if edges[-1] < upper:
@@ -100,7 +101,7 @@ def _test_split(bundle: ModelBundle) -> tuple[np.ndarray, np.ndarray]:
     test = pd.DataFrame(df.loc[df["SEQN"].isin(test_ids) & df[target].notna()])
     X = pd.DataFrame(test[list(bundle.features)]).astype("float64")
     y = np.asarray(test[target], dtype=int)
-    p = bundle.model.predict_proba(X)[:, 1]
+    p = np.asarray(bundle.model.predict_proba(X)[:, 1], dtype=np.float64)
     return y, p
 
 

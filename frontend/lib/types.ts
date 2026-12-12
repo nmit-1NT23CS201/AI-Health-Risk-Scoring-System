@@ -32,6 +32,13 @@ export interface PredictRequest {
   patient_name?: string | null;
 }
 
+export interface LabParseResponse {
+  extracted: Record<string, number>;
+  matched_count: number;
+  converted: Record<string, string>;
+  unmatched_note: string | null;
+}
+
 export interface FeatureAttribution {
   feature: string;
   label: string;

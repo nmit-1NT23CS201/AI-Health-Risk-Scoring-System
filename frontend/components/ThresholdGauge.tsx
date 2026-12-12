@@ -2,6 +2,7 @@
 
 import { motion } from "framer-motion";
 import { formatProbabilityAndThreshold } from "@/lib/form";
+import { EASE_OUT_EXPO } from "@/lib/motion";
 
 /**
  * Probability track with a pin at the locked screening threshold. The scale adapts so low
@@ -37,12 +38,18 @@ export default function ThresholdGauge({
           className={`gauge-fill ${positive ? "positive" : "negative"}`}
           initial={{ width: 0 }}
           animate={{ width: `${fillPct}%` }}
-          transition={{ type: "spring", stiffness: 70, damping: 18, mass: 1, delay: 0.15 }}
+          transition={{ duration: 0.34, ease: EASE_OUT_EXPO, delay: 0.08 }}
         />
-        <div className="gauge-pin" style={{ left: `${pinPct}%` }}>
+        <motion.div
+          className="gauge-pin"
+          style={{ left: `${pinPct}%` }}
+          initial={{ opacity: 0, scale: 0.85 }}
+          animate={{ opacity: 1, scale: 1 }}
+          transition={{ duration: 0.22, ease: EASE_OUT_EXPO, delay: 0.14 }}
+        >
           {!compact && <span className="gauge-pin-label">threshold {shown.threshold}</span>}
           <span className="gauge-pin-dot" />
-        </div>
+        </motion.div>
       </div>
       {!compact && (
         <div className="gauge-scale">

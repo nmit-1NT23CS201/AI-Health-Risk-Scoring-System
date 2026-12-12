@@ -54,7 +54,9 @@ TARGET_LABEL = {"cvd": "CVD", "diabetes": "Diabetes", "hypertension": "Hypertens
 
 
 def extract_base_estimator(model):
-    """Unwrap CalibratedClassifierCV -> calibrated_classifiers_[0] -> FrozenEstimator -> base."""
+    """Unwrap CalibratedClassifierCV -> calibrated_classifiers_[0] -> FrozenEstimator -> base (or return bare estimator)."""
+    if not hasattr(model, "calibrated_classifiers_"):
+        return model
     cc = model.calibrated_classifiers_[0]
     est = cc.estimator
     while type(est).__name__ == "FrozenEstimator":

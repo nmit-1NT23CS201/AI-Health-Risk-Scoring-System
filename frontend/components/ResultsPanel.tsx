@@ -1,12 +1,34 @@
 "use client";
 
 import { useRef, useState } from "react";
-import { motion } from "framer-motion";
+import { AnimatePresence, motion } from "framer-motion";
 import { CheckCircle2, ClipboardList, Info, ShieldAlert, TriangleAlert, Watch } from "lucide-react";
-import type { Disease, DiseaseResult, Inputs, PredictResponse } from "@/lib/types";
+import type { Disease, DiseaseResult, Explanation, Inputs, PredictResponse } from "@/lib/types";
 import { formatProbabilityAndThreshold } from "@/lib/form";
+import { KNOWLEDGE_BASE } from "@/lib/knowledgeBase";
+import { EASE_OUT_EXPO, STAGGER_CONTAINER, STAGGER_ITEM, TAP } from "@/lib/motion";
 import ThresholdGauge from "./ThresholdGauge";
 import ShapDivergingChart from "./ShapDivergingChart";
+import PreventiveGuidanceCard from "./PreventiveGuidanceCard";
+
+function joinNames(names: string[]): string {
+  if (names.length <= 1) return names[0] ?? "";
+  return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+}
+
+/** Plain-English summary of the top drivers (top_features are already ordered by influence). */
+function explanationSummary(expl: Explanation): string {
+  const ups = expl.top_features.filter((f) => f.direction === "raises_model_output").slice(0, 3);
+  const down = expl.top_features.find((f) => f.direction === "lowers_model_output");
+  const parts: string[] = [];
+  if (ups.length > 0) parts.push(`The factors pushing this estimate up the most are ${joinNames(ups.map((f) => f.label))}.`);
+  if (down) parts.push(`The biggest factor pulling it down is ${down.label}.`);
+  if (parts.length === 0) parts.push("No single factor stands out for this estimate.");
+  parts.push("These are statistical patterns in the survey data the model learned from, not causes.");
+  const surprising = [...ups, ...(down ? [down] : [])].some((f) => KNOWLEDGE_BASE[f.feature]?.counterIntuitiveNote);
+  if (surprising) parts.push("A few of these can look surprising; click a factor below to see why.");
+  return parts.join(" ");
+}
 
 export const DISEASE_META: Record<Disease, { title: string; short: string; sub: string }> = {
   cvd: { title: "Cardiovascular disease", short: "Cardiovascular", sub: "Heart failure, coronary disease, angina, heart attack, stroke" },
@@ -49,9 +71,9 @@ function RiskTile({
       className={`risk-tile ${positive ? "positive" : "negative"}${selected ? " selected" : ""}`}
       onClick={onSelect}
       onKeyDown={(e) => onKey(e, index)}
-      initial={{ opacity: 0, y: 10 }}
-      animate={{ opacity: 1, y: 0 }}
-      transition={{ delay: index * 0.06, duration: 0.25 }}
+      variants={STAGGER_ITEM}
+      whileHover={selected ? undefined : { y: -2 }}
+      whileTap={TAP}
     >
       <span className="tile-top">
         <span className="tile-name">{meta.short}</span>
@@ -87,12 +109,16 @@ function Detail({
   const fromWatch = expl?.top_features.filter((f) => watchFields.has(f.feature)).map((f) => f.label) ?? [];
 
   return (
-    <div
+    <motion.div
       className="risk-detail"
       role="tabpanel"
       id="risk-detail"
       aria-labelledby={`risk-tab-${result.disease}`}
       tabIndex={0}
+      initial={{ opacity: 0, y: 6 }}
+      animate={{ opacity: 1, y: 0 }}
+      exit={{ opacity: 0, y: -4 }}
+      transition={{ duration: 0.16, ease: EASE_OUT_EXPO }}
     >
       <div className="detail-head">
         <div>
@@ -109,6 +135,7 @@ function Detail({
           <h4 id="factors-title">Key contributing factors</h4>
           {expl ? (
             <>
+              <p className="plain-summary">{explanationSummary(expl)}</p>
               <ShapDivergingChart explanation={expl} submitted={submitted} units={units} />
               <p className="fine">
                 Bar length shows relative influence within this chart only. It is not a percentage-point change in the
@@ -182,7 +209,7 @@ function Detail({
           <p className="fine">{result.probability_note}</p>
         </section>
       </div>
-    </div>
+    </motion.div>
   );
 }
 
@@ -302,7 +329,14 @@ export default function ResultsPanel({
         </div>
       )}
 
-      <div className="tiles" role="tablist" aria-label="Conditions">
+      <motion.div
+        className="tiles"
+        role="tablist"
+        aria-label="Conditions"
+        variants={STAGGER_CONTAINER}
+        initial="hidden"
+        animate="show"
+      >
         {results.map((r, i) => (
           <RiskTile
             key={r.config_key}
@@ -316,9 +350,20 @@ export default function ResultsPanel({
             }}
           />
         ))}
-      </div>
+      </motion.div>
 
-      <Detail result={current} submitted={submitted} labels={labels} units={units} watchFields={watchFields} />
+      <AnimatePresence mode="wait" initial={false}>
+        <Detail
+          key={current.config_key}
+          result={current}
+          submitted={submitted}
+          labels={labels}
+          units={units}
+          watchFields={watchFields}
+        />
+      </AnimatePresence>
+
+      <PreventiveGuidanceCard results={results} submitted={submitted} labels={labels} units={units} />
 
       <p className="disclaimer-line">
         <ShieldAlert size={14} aria-hidden /> {response.disclaimer}

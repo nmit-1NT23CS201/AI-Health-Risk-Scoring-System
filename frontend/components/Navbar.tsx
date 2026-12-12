@@ -2,8 +2,10 @@
 
 import Link from "next/link";
 import { useRef } from "react";
+import { motion } from "framer-motion";
 import HaleMark from "./HaleMark";
 import { BarChart3, ClipboardList, History, ShieldAlert } from "lucide-react";
+import { SPRING_SNAPPY } from "@/lib/motion";
 
 export type TabId = "assessment" | "history" | "performance";
 
@@ -85,6 +87,7 @@ export default function Navbar({ tab, onChange }: { tab: TabId; onChange: (t: Ta
               onClick={() => onChange(id)}
               onKeyDown={(e) => onKeyDown(e, i)}
             >
+              {selected && <motion.span layoutId="sidebar-active-bar" className="side-active-bar" transition={SPRING_SNAPPY} aria-hidden />}
               <Icon size={18} aria-hidden />
               <span className="side-text">
                 <span className="side-label">{label}</span>

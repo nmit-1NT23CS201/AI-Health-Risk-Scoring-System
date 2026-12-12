@@ -293,3 +293,10 @@ class WearableRecord(_Strict):
 
 class WearableRecordsRequest(_Strict):
     records: list[WearableRecord] = Field(min_length=1, max_length=100_000)
+
+
+class LabReportParse(BaseModel):
+    extracted: dict[str, float] = Field(description="Mode B field name -> value in the units the form expects")
+    matched_count: int
+    converted: dict[str, str] = Field(default_factory=dict, description="Fields whose unit was converted, with the source unit")
+    unmatched_note: str | None = None

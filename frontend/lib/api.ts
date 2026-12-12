@@ -4,6 +4,7 @@ import type {
   HistoryDeleteResponse,
   HistoryDetail,
   HistoryList,
+  LabParseResponse,
   Mode,
   ModelMetricsResponse,
   ModelVisualsResponse,
@@ -192,6 +193,19 @@ export function summarizeWearable(csvText: string): Promise<WearableSummary> {
   return request<WearableSummary>(
     "/v2/wearable/summary",
     { method: "POST", headers: { "Content-Type": "text/csv" }, body: csvText },
+    PREDICT_TIMEOUT_MS,
+  );
+}
+
+/** Sends a digital lab-report PDF as the raw request body (never multipart) so the server parses it in memory only. */
+export function parseLabReport(file: File): Promise<LabParseResponse> {
+  return request<LabParseResponse>(
+    "/v2/parse-lab-report",
+    {
+      method: "POST",
+      headers: { "Content-Type": file.type || "application/pdf" },
+      body: file,
+    },
     PREDICT_TIMEOUT_MS,
   );
 }

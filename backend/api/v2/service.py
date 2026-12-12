@@ -33,7 +33,7 @@ _REFERENCE = "NHANES 2021-2023 training split (model-internal reference)"
 
 
 def predict_proba_frame(bundle: ModelBundle, frame: pd.DataFrame) -> np.ndarray:
-    """Calibrated P(positive). The artifact already contains the sigmoid; never re-calibrate or use predict()."""
+    """Estimated P(positive). Any calibration lives inside the artifact; never re-calibrate or use predict()."""
     return bundle.model.predict_proba(frame[list(bundle.features)])[:, 1]
 
 
